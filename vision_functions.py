@@ -1,0 +1,587 @@
+"""Tube liquid-level controller with coordinated two-arm actions.
+
+Run this script, select one to ten effective tube ROIs, then press Esc.
+Press Enter after each dragged ROI to confirm it. The ROIs are sorted from
+left to right and mapped to xiao.line_1 through xiao.line_5. A tube that stays below the limit for the configured duration
+is queued once.  Lines 1--10 belong to the right arm.  Each completed
+right-arm action schedules its paired left-arm line (line N -> line N + 10).
+Left-arm tasks have higher queue priority.  Because the camera is mounted on
+the left arm, image analysis pauses while a left-arm task is moving; the camera
+handle and the last detection records remain alive and are reused afterwards.
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib
+import json
+import queue
+import threading
+import time
+from pathlib import Path
+from typing import Callable, Optional, Tuple, Union
+
+import cv2
+import numpy as np
+
+MAX_TUBES = 10
+COLORS = ((0, 255, 0), (255, 255, 0), (255, 0, 255), (0, 165, 255), (0, 128, 255))
+IDLE = "IDLE"
+QUEUED = "QUEUED"
+RUNNING = "RUNNING"
+
+# Local copies of the OpenCV helpers used by this controller.
+
+Rect = Tuple[int, int, int, int]
+
+NormalizedRect = tuple[float, float, float, float]
+
+
+
+def parse_camera_source(value: str) -> Union[int, str]:
+    """将纯整数当作本机摄像头索引，其余内容原样作为 RTSP/USB/视频路径传给 OpenCV。"""
+    try:
+        return int(value)
+    except ValueError:
+        return value
+
+
+# 功能：按 Windows 后端优先级打开本地相机，或直接打开 URL/文件源。
+# 参数：source 为编号或地址；backend_name 为 auto、dshow、msmf。
+# 返回：成功打开的 cv2.VideoCapture；全部失败时返回最后一个失败对象供调用方报错。
+
+def open_capture(source: Union[int, str], backend_name: str) -> cv2.VideoCapture:
+    """在 Windows 上打开本地 UVC 相机，优先指定后端并自动回退其他可用后端。"""
+    if isinstance(source, str):
+        return cv2.VideoCapture(source)
+
+    fallback_order = {
+        "auto": (cv2.CAP_ANY, cv2.CAP_DSHOW, cv2.CAP_MSMF),
+        "dshow": (cv2.CAP_DSHOW, cv2.CAP_MSMF, cv2.CAP_ANY),
+        "msmf": (cv2.CAP_MSMF, cv2.CAP_DSHOW, cv2.CAP_ANY),
+    }
+    last_capture: Optional[cv2.VideoCapture] = None
+    for backend in fallback_order[backend_name]:
+        capture = cv2.VideoCapture(source, backend)
+        if capture.isOpened():
+            return capture
+        if last_capture is not None:
+            last_capture.release()
+        last_capture = capture
+    # 返回最后一次失败的对象，使调用方按统一路径给出错误信息。
+    return last_capture if last_capture is not None else cv2.VideoCapture()
+
+
+# 功能：在实时帧中人工框选单根试管有效液位区域。
+# 参数：frame 为原图；maximum_width/height 为显示上限。
+# 返回：还原到原始分辨率的 Rect；选框无效时抛出 RuntimeError。
+
+def configure_camera_exposure(
+    capture: cv2.VideoCapture,
+    auto_exposure: str,
+    exposure: Optional[float],
+    gain: Optional[float],
+) -> None:
+    """设置 UVC 相机曝光参数，并打印驱动实际返回值。
+
+    Windows DirectShow 常用 0.75 表示自动曝光、0.25 表示手动曝光；不同厂商对曝光数值刻度
+    不完全一致，因此读取回传值仅用于确认控制请求是否被驱动接受。通常曝光值越小，画面越暗。
+    """
+    if auto_exposure == "manual":
+        capture.set(cv2.CAP_PROP_AUTO_EXPOSURE, 0.25)
+    elif auto_exposure == "auto":
+        capture.set(cv2.CAP_PROP_AUTO_EXPOSURE, 0.75)
+
+    if exposure is not None:
+        capture.set(cv2.CAP_PROP_EXPOSURE, exposure)
+    if gain is not None:
+        capture.set(cv2.CAP_PROP_GAIN, gain)
+
+    print(
+        "相机参数：auto_exposure=%s exposure=%s gain=%s"
+        % (
+            capture.get(cv2.CAP_PROP_AUTO_EXPOSURE),
+            capture.get(cv2.CAP_PROP_EXPOSURE),
+            capture.get(cv2.CAP_PROP_GAIN),
+        ),
+        flush=True,
+    )
+
+
+# 功能：单根试管实时相机或 RTSP 检测入口。
+# 参数：从命令行读取源、后端、ROI、曝光、录像、JSON 和板/模板跟踪设置。
+# 返回：无；实时显示并按需保存录像和最终 JSON。
+
+def fill_ratio_from_level(
+    roi: Rect, level_y: Optional[int], empty_zone_ratio: float = 0.18
+) -> Tuple[float, bool]:
+    """将液面坐标换算为填充比例，并屏蔽空管时常见的底部边缘误检。
+
+    试管漏空后，管底或固定座常在 ROI 底部产生强水平边缘。若检测结果位于 ROI 最底部的
+    ``empty_zone_ratio`` 范围内，将其视为 0% EMPTY，而不是误报为约 10% 到 20% 的液面。
+    """
+    _, y, _, height = roi
+    if level_y is None:
+        return 0.0, True
+    ratio = float(np.clip((y + height - level_y) / height, 0.0, 1.0))
+    if ratio <= empty_zone_ratio:
+        return 0.0, True
+    return ratio, False
+
+
+# 功能：解析 --roi 的 "x,y,width,height" 文本。
+# 参数：value 为四个逗号分隔的整数。
+# 返回：整数 Rect；无效格式或过小尺寸会抛出 argparse.ArgumentTypeError。
+
+def clamp_roi(roi: Rect, shape: Tuple[int, ...]) -> Rect:
+    """将 ROI 限制在图像边界内，并保证裁剪结果至少为 2 x 2 像素。
+
+    OpenCV 手工框选、命令行坐标和默认 ROI 都可能出现边界误差。x/y 先被夹到合法起点，
+    再把宽高截断为不超出右边和下边的值。这里不负责判断 ROI 是否有实际业务意义。
+    """
+    x, y, w, h = roi
+    image_h, image_w = shape[:2]
+    x = max(0, min(x, image_w - 1))
+    y = max(0, min(y, image_h - 1))
+    w = max(2, min(w, image_w - x))
+    h = max(2, min(h, image_h - y))
+    return x, y, w, h
+
+
+# 功能：按比例缩小图像以适应显示窗口，不影响检测原始分辨率。
+# 参数：frame 为原图；maximum_width/maximum_height 为显示上限。
+# 返回：(显示图, 显示尺寸除以原图尺寸的缩放比例)。
+
+def fit_for_display(frame: np.ndarray, maximum_width: int, maximum_height: int) -> Tuple[np.ndarray, float]:
+    """按比例缩小显示图像，并返回“显示尺寸 / 原图尺寸”的缩放因子。
+
+    检测始终在原始分辨率上执行，缩放只用于避免超大图片使 OpenCV 窗口无法完整显示。
+    ``cv2.selectROI`` 返回的是显示图的坐标，因此调用方必须除以这里的 ``scale``，还原为
+    原图坐标后才能用于检测。函数只缩小、不放大，避免插值造成误导性的显示效果。
+    """
+    height, width = frame.shape[:2]
+    scale = min(1.0, maximum_width / width, maximum_height / height)
+    if scale == 1.0:
+        return frame, scale
+    # INTER_AREA 适合缩小图像，通常比线性插值更能保留整体亮度和轮廓。
+    shown = cv2.resize(frame, (round(width * scale), round(height * scale)), interpolation=cv2.INTER_AREA)
+    return shown, scale
+
+
+# 功能：在 ROI 中央宽度内根据亮度梯度和暗带定位液面。
+# 参数：frame 为 BGR 图；roi 为试管有效液位 Rect。
+# 返回：(全图液面 y 或 None, 0~1 置信度)；会排除管口和管底区域。
+
+def find_liquid_level(frame: np.ndarray, roi: Rect) -> Tuple[Optional[int], float]:
+    """返回液面 y 坐标与置信度。
+
+    背光下液面通常是横向亮度突变/暗线。只使用试管中间 60%，避免玻璃左右边缘。
+    返回的 y 是相对于整张原图的坐标，不是相对于 ROI 的坐标。置信度范围为 0 到 1；低于
+    0.10 时认为峰值与正常背景波动难以区分，返回 ``None`` 表示未找到可靠液面。
+    """
+    x, y, w, h = roi
+    # 转为 float32，防止后续求梯度和相减时在 uint8 范围内溢出或丢失小数。
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    # 丢弃左右各 20%：管壁弧度、玻璃边线和高光通常比液面有更强的亮度变化。
+    inner = gray[y:y + h, x + w // 5:x + w * 4 // 5]
+    if inner.shape[0] < 10 or inner.shape[1] < 2:
+        return None, 0.0
+
+    # 每一行取横向中位数而非均值，可降低气泡、污渍和局部反光对液面判断的影响。
+    profile = np.median(inner, axis=1)#axis=1 表示按行中位数，axis=0 表示按列中位数
+    # 9 行均值平滑抑制高频噪声，同时保留液面产生的较宽亮度跃迁。
+    profile = np.convolve(profile, np.ones(9, dtype=np.float32) / 9.0, mode="same")
+    # gradient 对应相邻行亮度的变化绝对值，亮到暗和暗到亮的液面均可被检测。
+    gradient = np.abs(np.gradient(profile))
+    # 液面也可能是一条暗线；该项仅奖励低于整体中位亮度的行，不惩罚亮液面。
+    darkness = np.maximum(0.0, np.median(profile) - profile)
+    # 以边缘为主、暗线为辅。0.35 是经验权重，避免暗背景纹理压过真实液面边缘。
+    score = gradient + 0.35 * darkness
+
+    # 试管口、底座通常是整幅 ROI 中最强的边缘。排除顶部 20% 和底部 22%，仅在中间
+    # 有效区寻找液面，避免将管口误判为高液位、将管底误判为空管附近液面。
+    upper_exclusion = max(8, int(h * 0.20))
+    lower_exclusion = max(upper_exclusion, int(h * 0.22))
+    valid = score[upper_exclusion:h - lower_exclusion]
+    if valid.size == 0:
+        return None, 0.0
+    # argmax 返回的是去除顶部 upper_exclusion 后的索引，需加回该偏移才是 ROI 内完整行号。
+    row = int(np.argmax(valid)) + upper_exclusion
+    # 使用峰值相对有效区域中位数的强度估算可靠性，而非绝对亮度，因而对整体曝光变化更稳健。
+    # A purely relative score is unstable on a nearly uniform backlight: the
+    # background median may be close to zero and tiny texture becomes 1.00.
+    # Require both a relative peak and a visible absolute brightness change.
+    peak_score = float(score[row])
+    relative_confidence = float((peak_score / (np.median(valid) + 1e-6) - 1.0) / 5.0)
+    absolute_confidence = peak_score / 3.0
+    confidence = float(np.clip(min(relative_confidence, absolute_confidence), 0.0, 1.0))
+
+    # After smoothing, sub-one-gray-level changes are normally backlight
+    # variation, sensor noise, or glass texture, not a liquid boundary.
+    has_reliable_level = peak_score >= 1.0 and confidence >= 0.10
+    return (y + row if has_reliable_level else None), confidence
+
+
+# 功能：绘制单图检测的背光板、试管、限位线、液面线和状态文字。
+# 参数：frame 为原图；panel/roi 为位置；level_y/confidence 为检测结果；limit 为报警比例。
+# 返回：(新的标注图, 填充比例)。
+
+def find_central_backlight_panel(frame: np.ndarray) -> Optional[Rect]:
+    """提取中间白色背光板的紧贴轮廓及其外接矩形，不合并板外亮区。
+
+    与图片版通用 ``find_panel`` 的区别在于：这里不做会扩大轮廓的形态学闭运算。闭运算会将
+    悬在板前的竖直试管和两侧反光连到白板，造成矩形向下或向两侧越界。当前函数使用较高的
+    动态亮度阈值，仅保留中间、宽而扁且面积足够大的高亮连通域；其 bounding box 直接来自
+    连通域像素，所以边界紧贴实际白色板面。
+    """
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    # 轻度平滑减少压缩噪声，但不使用形态学扩张/闭运算，避免改变真实白板轮廓。
+    blurred = cv2.GaussianBlur(gray, (5, 5), 0)
+    otsu_threshold, _ = cv2.threshold(
+        blurred, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU
+    )
+    # 150 排除大多数灰色试管和环境；Otsu+20 在更亮的画面中进一步收紧白板边缘。
+    threshold = max(90, int(otsu_threshold) + 20)
+    _, mask = cv2.threshold(blurred, threshold, 255, cv2.THRESH_BINARY)
+    _, _, stats, centroids = cv2.connectedComponentsWithStats(mask, connectivity=8)
+
+    image_h, image_w = gray.shape
+    candidates: list[tuple[float, Rect]] = []
+    for stat, centroid in zip(stats[1:], centroids[1:]):
+        x, y, width, height, area = (int(value) for value in stat)
+        aspect_ratio = width / max(height, 1)
+        center_x, center_y = centroid
+        # 白色背光板在画面中间且明显宽于高；这些条件会排除顶部灯带、左右试管和底部容器。
+        if width < image_w * 0.30 or height < image_h * 0.12:
+            continue
+        if not 1.5 <= aspect_ratio <= 8.0:
+            continue
+        if not image_w * 0.20 <= center_x <= image_w * 0.80:
+            continue
+        if not image_h * 0.30 <= center_y <= image_h * 0.90:
+            continue
+        # 面积优先，同时轻微偏好靠近图像水平中心的候选，避免误选边缘高亮面。
+        center_penalty = abs(center_x - image_w / 2.0) * height
+        candidates.append((area - 0.15 * center_penalty, (x, y, width, height)))
+
+    return max(candidates, default=(0.0, None), key=lambda item: item[0])[1]
+
+
+# 功能：求试管 ROI 与背光板的有效交集，防止标注和计算落在板外。
+# 参数：roi 为试管框；panel 为板框；frame_shape 为图像尺寸。
+# 返回：板内 Rect；交集过小时抛出 RuntimeError。
+
+def roi_to_panel_coordinates(roi: Rect, panel: Rect) -> NormalizedRect:
+    """将试管 ROI 表示为相对背光板的比例坐标。
+
+    例如 x 比例为 ``(roi_x - panel_x) / panel_width``。背光板移动、缩放后，只要试管相对
+    背光板的位置不变，就能通过该比例重新计算试管的新位置。这是视频跟踪的几何预测步骤。
+    """
+    roi_x, roi_y, roi_w, roi_h = roi
+    panel_x, panel_y, panel_w, panel_h = panel
+    return (
+        (roi_x - panel_x) / panel_w,
+        (roi_y - panel_y) / panel_h,
+        roi_w / panel_w,
+        roi_h / panel_h,
+    )
+
+
+# 功能：根据当前背光板和预存比例恢复试管的预期绝对位置。
+# 参数：relative_roi 为归一化试管框；panel 为当前板框。
+# 返回：当前帧中的 Rect，并保证最小可检测尺寸。
+
+def roi_from_panel_coordinates(relative_roi: NormalizedRect, panel: Rect) -> Rect:
+    """由背光板当前坐标和相对比例坐标计算试管 ROI 的预测位置。"""
+    relative_x, relative_y, relative_w, relative_h = relative_roi
+    panel_x, panel_y, panel_w, panel_h = panel
+    return (
+        round(panel_x + relative_x * panel_w),
+        round(panel_y + relative_y * panel_h),
+        max(4, round(relative_w * panel_w)),
+        max(8, round(relative_h * panel_h)),
+    )
+
+
+# 功能：对连续帧矩形做指数平滑，减小轮廓定位抖动。
+# 参数：previous 为上一帧框；current 为当前框；alpha 为当前框权重，通常在 0~1。
+# 返回：四个坐标均已四舍五入的平滑 Rect。
+
+
+
+# 功能：在首帧中选择一到四个试管 ROI，并按从左到右顺序编号。
+# 参数：frame 为原始首帧；maximum_width/height 为选择窗口显示上限。
+# 返回：长度为 1~4 的 Rect 列表；没有确认任何试管时抛出 RuntimeError。
+def select_tube_rois(frame: np.ndarray, maximum_width: int, maximum_height: int) -> list[Rect]:
+    shown, scale = fit_for_display(frame, maximum_width, maximum_height)
+    window_name = "蛋白纯化实验:Drag ROI, Enter confirm, Esc start"
+    selected: list[tuple[int, int, int, int]] = []
+    drag_start: Optional[tuple[int, int]] = None
+    drag_end: Optional[tuple[int, int]] = None
+    pending: Optional[tuple[int, int, int, int]] = None
+
+    def on_mouse(event: int, x: int, y: int, _: int, __: object) -> None:
+        nonlocal drag_start, drag_end, pending
+        if event == cv2.EVENT_LBUTTONDOWN and len(selected) < MAX_TUBES:
+            drag_start = (x, y)
+            drag_end = (x, y)
+        elif event == cv2.EVENT_MOUSEMOVE and drag_start is not None:
+            drag_end = (x, y)
+        elif event == cv2.EVENT_LBUTTONUP and drag_start is not None:
+            drag_end = (x, y)
+            left, right = sorted((drag_start[0], drag_end[0]))
+            top, bottom = sorted((drag_start[1], drag_end[1]))
+            if right - left >= 4 and bottom - top >= 8:
+                pending = (left, top, right - left, bottom - top)
+            drag_start = None
+            drag_end = None
+
+    cv2.namedWindow(window_name, cv2.WINDOW_NORMAL)
+    cv2.setMouseCallback(window_name, on_mouse)
+    while True:
+        canvas = shown.copy()
+        for index, (x, y, width, height) in enumerate(selected):
+            color = COLORS[index]
+            cv2.rectangle(canvas, (x, y), (x + width, y + height), color, 2)
+            cv2.putText(canvas, "T%d" % (index + 1), (x + 3, y + 18), cv2.FONT_HERSHEY_SCRIPT_SIMPLEX, 0.5, color, 2)
+        if pending is not None:
+            x, y, width, height = pending
+            cv2.rectangle(canvas, (x, y), (x + width, y + height), (255, 255, 255), 1)
+            cv2.putText(canvas, "Enter confirm", (x + 3, y + 18), cv2.FONT_HERSHEY_SCRIPT_SIMPLEX, 0.45, (255, 255, 255), 1)
+        if drag_start is not None and drag_end is not None:
+            cv2.rectangle(canvas, drag_start, drag_end, (255, 255, 255), 1)
+
+        cv2.putText(canvas, "Drag ROI, Enter confirm, ESC start", (12, 28), cv2.FONT_HERSHEY_SCRIPT_SIMPLEX, 0.55, (0, 255, 255), 2)
+        cv2.putText(canvas, "Selected: %d / %d  Z undo  R reset" % (len(selected), MAX_TUBES), (12, 54), cv2.FONT_HERSHEY_SCRIPT_SIMPLEX, 0.55, (0, 255, 255), 2)
+        cv2.imshow(window_name, canvas)
+
+        key = cv2.waitKey(20) & 0xFF
+        if key in (13, 32) and pending is not None and len(selected) < MAX_TUBES:
+            selected.append(pending)
+            pending = None
+        if key == 27 and selected:
+            break
+        if key in (ord("z"), 8, 127):
+            if pending is not None:
+                pending = None
+            elif selected:
+                selected.pop()
+        if key in (ord("r"), ord("R")):
+            selected.clear()
+            pending = None
+        if key in (ord("q"),):
+            cv2.destroyWindow(window_name)
+            raise RuntimeError("已取消试管框选。")
+
+    cv2.destroyWindow(window_name)
+    if not selected:
+        raise RuntimeError("至少需要确认 1 根试管后才能按 Esc 开始。")
+    # 保留按 Enter 确认的框选顺序：第一个确认的框是 T1 / line_1。
+    rois = [tuple(int(round(value / scale)) for value in roi) for roi in selected]
+    return rois
+
+
+# 功能：安全加载 xiao.py 中的 line_1 到 line_4，并延后机械臂断开操作。
+# 参数：无；xiao.py 必须位于工程目录，且 Robotic_Arm SDK 必须可导入。
+# 返回：(xiao 模块, 四个可调用 line 函数元组)；加载失败时抛出异常。
+def load_xiao_line_functions() -> tuple[object, tuple[Callable[[], None], ...]]:
+    from Robotic_Arm.rm_robot_interface import RoboticArm
+
+    original_delete = RoboticArm.rm_delete_robot_arm
+
+    def defer_delete(_: object) -> None:
+        """Keep xiao.py's module-level cleanup from closing the live connection."""
+
+    RoboticArm.rm_delete_robot_arm = defer_delete
+    try:
+        xiao_module = importlib.import_module("xiao")
+    finally:
+        RoboticArm.rm_delete_robot_arm = original_delete
+
+    actions = tuple(getattr(xiao_module, "line_%d" % index) for index in range(1, 21))
+    if not all(callable(action) for action in actions):
+        raise RuntimeError("xiao.py 必须定义可调用的 line_1 至 line_20。")
+    return xiao_module, actions
+
+
+class LineActionWorker:
+    """Single worker that prioritizes left-arm work and schedules paired tasks."""
+
+    # 功能：初始化串行动作队列并启动后台工作线程。
+    # 参数：actions 按已选试管编号顺序保存 line_1 到 line_20 的前 N 个函数。
+    # 返回：无；对象创建后线程立即等待队列任务。
+    def __init__(self, actions: tuple[Callable[[], None], ...], left_trigger_count: int = 1) -> None:
+        if len(actions) != 20:
+            raise ValueError("actions must contain line_1 through line_20")
+        if left_trigger_count <= 0:
+            raise ValueError("left_trigger_count must be positive")
+        self._actions = actions
+        self._left_trigger_count = left_trigger_count
+        self._queue: queue.PriorityQueue[tuple[int, int, Optional[int]]] = queue.PriorityQueue()
+        self._lock = threading.Lock()
+        self._states = [IDLE] * 20
+        self._errors: list[Optional[str]] = [None] * 20
+        self._right_completed = [0] * 10
+        self._sequence = 0
+        self._running_line: Optional[int] = None
+        self._thread = threading.Thread(target=self._run, name="line-action-worker", daemon=True)
+        self._thread.start()
+
+    # 功能：将一根试管对应的 line 动作放入串行队列。
+    # 参数：tube_index 是 0~3 的内部试管索引。
+    # 返回：成功入队返回 True；该管已排队或执行中时返回 False。
+    def enqueue(self, tube_index: int) -> bool:
+        """Queue a right-arm line by its zero-based tube index."""
+        return self._enqueue_line(tube_index + 1)
+
+    def _enqueue_line(self, line_number: int) -> bool:
+        if not 1 <= line_number <= 20:
+            raise ValueError("line_number must be between 1 and 20")
+        index = line_number - 1
+        with self._lock:
+            if self._states[index] != IDLE:
+                return False
+            self._states[index] = QUEUED
+            self._errors[index] = None
+            sequence = self._sequence
+            self._sequence += 1
+        # Smaller priority is dequeued first: left arm (11--20) precedes right arm.
+        priority = 0 if line_number > 10 else 1
+        self._queue.put((priority, sequence, line_number))
+        return True
+
+    # 功能：读取指定试管的机械臂任务状态和最近错误。
+    # 参数：tube_index 是 0~3 的内部试管索引。
+    # 返回：(IDLE/QUEUED/RUNNING 状态字符串, 错误文本或 None)。
+    def state(self, tube_index: int) -> tuple[str, Optional[str]]:
+        with self._lock:
+            return self._states[tube_index], self._errors[tube_index]
+
+    def camera_paused(self) -> bool:
+        """Whether the left arm is currently moving the camera."""
+        with self._lock:
+            return self._running_line is not None and self._running_line > 10
+
+    # 功能：串行执行队列中的阻塞 line 函数，仅由后台线程调用。
+    # 参数：无；任务从内部 Queue 取出。
+    # 返回：无；每个任务结束后将对应试管状态恢复为 IDLE。
+    def _run(self) -> None:
+        while True:
+            _, _, line_number = self._queue.get()
+            if line_number is None:
+                return
+            line_index = line_number - 1
+
+            with self._lock:
+                self._states[line_index] = RUNNING
+                self._running_line = line_number
+            print("开始执行 line_%d。" % line_number, flush=True)
+            succeeded = False
+            try:
+                self._actions[line_index]()
+                succeeded = True
+            except Exception as error:  # Keep video detection alive if a robot command fails.
+                with self._lock:
+                    self._errors[line_index] = "%s: %s" % (type(error).__name__, error)
+                print("line_%d 执行失败：%s" % (line_number, error), flush=True)
+            finally:
+                with self._lock:
+                    self._states[line_index] = IDLE
+                    self._running_line = None
+                print("line_%d 执行结束。" % line_number, flush=True)
+
+            if succeeded and line_number <= 10:
+                with self._lock:
+                    right_index = line_number - 1
+                    self._right_completed[right_index] += 1
+                    should_trigger_left = self._right_completed[right_index] % self._left_trigger_count == 0
+                if should_trigger_left and self._enqueue_line(line_number + 10):
+                    print(
+                        "line_%d 已成功完成 %d 次，已加入高优先级 line_%d。"
+                        % (line_number, self._right_completed[right_index], line_number + 10),
+                        flush=True,
+                    )
+
+    # 功能：等待已开始的动作安全结束并停止后台线程。
+    # 参数：无。
+    # 返回：无；不会强制中断正在执行的机械臂动作。
+    def close(self) -> None:
+        with self._lock:
+            sequence = self._sequence
+            self._sequence += 1
+        self._queue.put((2, sequence, None))
+        self._thread.join()
+
+
+# 功能：绘制一根试管的状态，并生成对应 JSON 检测记录。
+# 参数：frame 会被原地绘制；roi 为当前管框；last_record 为冻结时保留的数据；其余参数描述当前动作和液面结果。
+# 返回：该试管的最新或冻结检测记录字典。
+def draw_tube(
+    frame: np.ndarray,
+    tube_index: int,
+    roi: Rect,
+    limit: float,
+    action_state: str,
+    action_error: Optional[str],
+    last_record: Optional[dict[str, object]],
+    level_y: Optional[int] = None,
+    confidence: float = 0.0,
+    fill_ratio: Optional[float] = None,
+) -> dict[str, object]:
+    x, y, width, height = roi
+    color = COLORS[tube_index % len(COLORS)]
+    cv2.rectangle(frame, (x, y), (x + width, y + height), color, 2)
+    limit_y = y + int(height * (1.0 - limit))
+    cv2.line(frame, (x, limit_y), (x + width, limit_y), (0, 0, 255), 2)
+    cv2.putText(frame, "%.0f%%" % (limit * 100), (x + 3, limit_y - 5), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (0, 0, 255), 1)
+
+    if action_state != IDLE:
+        record = dict(last_record or {})
+        record.update(
+            {
+                "tube_index": tube_index + 1,
+                "roi": list(roi),
+                "recognition_paused": True,
+                "action_state": action_state,
+                "action_error": action_error,
+            }
+        )
+        label = "T%d %s" % (tube_index + 1, action_state)
+        cv2.putText(frame, label, (x + 3, y + 20), cv2.FONT_HERSHEY_SIMPLEX, 0.45, color, 2)
+        return record
+
+    if level_y is not None:
+        level_y = max(y, min(level_y, y + height))
+        cv2.line(frame, (x, level_y), (x + width, level_y), color, 2)
+
+    state = "NO LEVEL" if fill_ratio is None else ("LOW" if fill_ratio < limit else "OK")
+    label = "T%d %s" % (tube_index + 1, "--" if fill_ratio is None else "%.1f%%" % (fill_ratio * 100))
+    cv2.putText(frame, label, (x + 3, y + 20), cv2.FONT_HERSHEY_SIMPLEX, 0.45, color, 2)
+    cv2.putText(frame, state, (x + 3, y + 39), cv2.FONT_HERSHEY_SIMPLEX, 0.42, color, 2)
+    return {
+        "tube_index": tube_index + 1,
+        "roi": list(roi),
+        "liquid_y": level_y,
+        "fill_ratio": fill_ratio,
+        "confidence": confidence,
+        "recognition_paused": False,
+        "action_state": IDLE,
+        "action_error": action_error,
+        "limit_reached": bool(fill_ratio is not None and fill_ratio >= limit),
+    }
+
+
+# 功能：将当前控制状态写入 JSON，便于上位机读取和故障追溯。
+# 参数：path 为 JSON 路径；summary 为可序列化的完整运行状态字典。
+# 返回：无；未传 path 时不写入文件。
+def write_json(path: Optional[str], summary: dict[str, object]) -> None:
+    if not path:
+        return
+    output = Path(path)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+# 功能：四根试管液面检测和 line_1~line_4 串行控制的命令行入口。
+# 参数：从命令行读取相机、曝光、报警比例、持续时间、ROI 选择、显示、录像和 JSON 设置。
+# 返回：无；实时显示检测结果，退出时安全等待动作完成并断开机械臂连接。
