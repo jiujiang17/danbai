@@ -9,15 +9,20 @@ import sys  # sys 模块用于获取命令行参数，QApplication 需要用 sys
 # PySide6 是 Qt for Python 的官方绑定库，Qt 是目前最流行的跨平台 GUI 框架之一。
 # QtWidgets 模块包含了所有可视化的 UI 控件（按钮、标签、布局等）。
 from PySide6.QtWidgets import (
-    QApplication,   # 应用程序类：管理整个 GUI 应用的生命周期、事件循环和全局状态
-    QHBoxLayout,    # 水平布局：将子控件从左到右依次排列
-    QLabel,         # 标签控件：用于显示静态文本或图片
-    QMainWindow,    # 主窗口类：自带菜单栏、工具栏、状态栏的标准应用窗口框架
-    QPushButton,    # 按钮控件：用户点击触发操作的控件
-    QVBoxLayout,    # 垂直布局：将子控件从上到下依次排列
-    QWidget,        # 基础控件类：所有可视化控件的基类，也可作为容器使用
+    QApplication,     # 应用程序类：管理整个 GUI 应用的生命周期、事件循环和全局状态
+    QGroupBox,        # 分组框：带标题的容器控件，自动绘制一个带标题的边框，
+                      #   用于将语义相关的控件归为一组（如"摄像头区域""任务区域"），
+                      #   视觉上让用户一眼看出控件的归属关系
+    QHBoxLayout,      # 水平布局：将子控件从左到右依次排列
+    QLabel,           # 标签控件：用于显示静态文本或图片
+    QMainWindow,      # 主窗口类：自带菜单栏、工具栏、状态栏的标准应用窗口框架
+    QPushButton,      # 按钮控件：用户点击触发操作的控件
+    QStackedWidget,   # 堆叠窗口：像一叠扑克牌，可以放入多个 QWidget 页面，
+                      #   但同一时刻只显示其中一页，通过 setCurrentIndex(n) 切换，
+                      #   非常适合实现"多页面切换"效果（如导航栏切换不同功能页）
+    QVBoxLayout,      # 垂直布局：将子控件从上到下依次排列
+    QWidget,          # 基础控件类：所有可视化控件的基类，也可作为容器使用
 )
-
 
 def main() -> None:
     """GUI 应用的主入口函数。
@@ -63,7 +68,7 @@ def main() -> None:
     # setMinimumSize()：设置窗口的最小尺寸（宽度, 高度），单位是像素。
     # 960×600 确保窗口即使被用户缩小，也不会小到让界面布局错乱。
     # 与 resize() 的区别：
-    #   - resize()      控制的是"一开始有多大"
+    #   - resize()         控制的是"一开始有多大"
     #   - setMinimumSize() 控制的是"最小能缩到多小"
     # 两者配合，既给了用户合理的初始体验，又防止了极端缩小导致的显示问题。
     window.setMinimumSize(960, 600)
@@ -79,7 +84,9 @@ def main() -> None:
     #                 ├── QHBoxLayout（水平布局，放导航按钮）
     #                 │     ├── QPushButton("工作信息")
     #                 │     └── QPushButton("坐标点位设置")
-    #                 └── QLabel（占位文字）
+    #                 └── QStackedWidget（堆叠页面容器，随导航按钮切换内容）
+    #                       ├── 页面0: work_page（工作信息页）
+    #                       └── 页面1: coordinate_page（坐标点位设置页）
     central = QWidget()                      # 创建一个空的 QWidget 作为"画布"
     window.setCentralWidget(central)         # 将画布安装到主窗口的中央区域
     layout = QVBoxLayout(central)            # 在画布上安装垂直布局管理器
@@ -93,8 +100,11 @@ def main() -> None:
 
     # addWidget()：将控件添加到布局中，布局会自动管理控件的位置和大小。
     # 当窗口大小改变时，布局会自动调整子控件的位置和尺寸，无需手动计算。
-    navigation.addWidget(QPushButton("工作信息"))        # 第一个导航按钮
-    navigation.addWidget(QPushButton("坐标点位设置"))    # 第二个导航按钮
+    # 将按钮保存为变量，后续需要给它们连接信号（点击时切换页面）。
+    work_button = QPushButton("工作信息")                # 导航按钮：切换到工作信息页
+    coordinate_button = QPushButton("坐标点位设置")      # 导航按钮：切换到坐标点位设置页
+    navigation.addWidget(work_button)
+    navigation.addWidget(coordinate_button)
 
     # addStretch()：在布局中添加一个"弹性空间"。
     # 这个空间会吸收所有多余的空白区域，把前面的按钮"挤"到左边。
@@ -107,12 +117,77 @@ def main() -> None:
     layout.addLayout(navigation)
 
     # ============================================================
-    # 第五步：添加占位标签
+    # 第五步：创建堆叠页面容器（QStackedWidget）
     # ============================================================
-    # QLabel 是最简单的文本显示控件，这里用作占位符。
-    # 后续步骤会把它替换成真正的"工作信息"页面内容。
-    placeholder = QLabel("下一步：在这里放入\"工作信息\"页面。")
-    layout.addWidget(placeholder)  # 将标签添加到垂直布局中，位于导航栏下方
+    # QStackedWidget 像一个"页面栈"：它可以容纳多个 QWidget 子页面，
+    # 但同一时刻只显示其中一个。通过 setCurrentIndex(索引) 来切换。
+    # 索引从 0 开始计数，与 Python 列表索引一致。
+    # 这里用它实现"点击导航按钮 → 切换显示不同功能页面"的效果。
+    pages = QStackedWidget()
+
+    # --- 页面 0：工作信息页 ---
+    # 该页面使用水平布局，分为左右两个等宽区域：
+    #   左侧：摄像头实时画面（QGroupBox 带标题边框）
+    #   右侧：当前任务状态（QGroupBox 带标题边框）
+    work_page = QWidget()
+    work_layout = QHBoxLayout(work_page)
+
+    # QGroupBox 是一个带标题的容器控件，它会自动绘制一个矩形边框，
+    # 并在边框的左上角显示标题文字，适合把相关控件"圈"在一起。
+    # 左侧：摄像头实时画面区域
+    camera_box = QGroupBox("摄像头实时画面")
+    camera_layout = QVBoxLayout(camera_box)  # 在分组框内部使用垂直布局
+    camera_layout.addWidget(QLabel("第 3 步：这里显示摄像头画面。"))
+    # addWidget(box, 1)：第二个参数 1 是 stretch factor（拉伸因子），
+    # 表示该控件在水平方向上占据 1 份空间。左右两个分组框各占 1 份，
+    # 意味着它们等分水平空间（1:1 比例）。
+    work_layout.addWidget(camera_box, 1)
+
+    # 右侧：当前任务状态区域
+    task_box = QGroupBox("当前任务")
+    task_layout = QVBoxLayout(task_box)  # 在分组框内部使用垂直布局
+    task_layout.addWidget(QLabel("第 3 步：这里显示液位检测和机械臂任务状态。"))
+    work_layout.addWidget(task_box, 1)  # stretch=1，与左侧等宽
+
+    pages.addWidget(work_page)  # 将工作信息页添加到堆叠容器中，索引为 0
+
+    # --- 页面 1：坐标点位设置页 ---
+    # 该页面使用垂直布局，顶部放置标题，下方留空（后续加入输入框和表格）。
+    coordinate_page = QWidget()
+    coordinate_layout = QVBoxLayout(coordinate_page)
+
+    # 页面标题，使用 setStyleSheet 设置字体大小和加粗
+    # setStyleSheet 接受一段 CSS 风格的字符串，Qt 使用类似的语法来美化控件外观
+    coordinate_title = QLabel("点位坐标设置")
+    coordinate_title.setStyleSheet("font-size: 24px; font-weight: bold;")
+    coordinate_layout.addWidget(coordinate_title)
+
+    coordinate_layout.addWidget(QLabel("第 4 步：这里将加入固定点位和坐标输入框。"))
+    # addStretch()：在标题和占位标签下方添加弹性空间，
+    # 把上方内容"推"到顶部，避免内容在垂直方向上被拉伸散开
+    coordinate_layout.addStretch()
+
+    pages.addWidget(coordinate_page)  # 将坐标点位设置页添加到堆叠容器中，索引为 1
+
+    # ============================================================
+    # 第五步（续）：连接导航按钮信号，实现页面切换
+    # ============================================================
+    # Qt 使用"信号与槽"（Signal & Slot）机制实现控件间的通信：
+    #   - 信号（Signal）：控件在特定事件发生时发出的通知（如按钮被点击）
+    #   - 槽（Slot）：接收信号并执行相应操作的函数
+    #   - connect()：将信号和槽绑定在一起
+    #
+    # clicked 是 QPushButton 的"被点击"信号，当用户点击按钮时自动发出。
+    # lambda 是一个匿名函数，这里用它来调用 pages.setCurrentIndex(n)，
+    # 因为 connect 不能直接写成 connect(pages.setCurrentIndex)（参数不匹配）。
+    #
+    # setCurrentIndex(0)：切换到堆叠容器的第 0 页（工作信息页）
+    work_button.clicked.connect(lambda: pages.setCurrentIndex(0))
+    # setCurrentIndex(1)：切换到堆叠容器的第 1 页（坐标点位设置页）
+    coordinate_button.clicked.connect(lambda: pages.setCurrentIndex(1))
+
+    # 将堆叠页面容器添加到主布局中，stretch=1 表示它占据剩余的全部垂直空间
+    layout.addWidget(pages, 1)
 
     # ============================================================
     # 第六步：显示窗口并启动事件循环
