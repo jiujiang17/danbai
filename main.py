@@ -12,6 +12,7 @@ import cv2
 from vision_functions import (
     IDLE,
     LineActionWorker,
+    RUNNING,
     clamp_roi,
     configure_camera_exposure,
     draw_tube,
@@ -19,12 +20,14 @@ from vision_functions import (
     find_central_backlight_panel,
     find_liquid_level,
     fit_for_display,
+    load_saved_tube_rois,
+    load_saved_tube_panel_rois,
     load_xiao_line_functions,
+    load_virtual_line_functions,
     open_capture,
     parse_camera_source,
     roi_from_panel_coordinates,
     roi_to_panel_coordinates,
-    select_tube_rois,
     write_json,
 )
 
@@ -50,6 +53,17 @@ def main() -> None:
     parser.add_argument("--fps", type=float, default=30.0)
     parser.add_argument("--display-width", type=int, default=1280)
     parser.add_argument("--display-height", type=int, default=720)
+    parser.add_argument(
+        "--gui",
+        action="store_true",
+        help="use the Qt runtime UI for ROI selection and live monitoring",
+    )
+    parser.add_argument(
+        "--arm-mode",
+        choices=("real", "virtual"),
+        default="real",
+        help="robot action mode: real hardware (default) or virtual no-op actions",
+    )
     args = parser.parse_args()
 
     if not 0.0 < args.limit < 1.0:
@@ -76,21 +90,102 @@ def main() -> None:
         capture.release()
         raise RuntimeError("无法读取首帧")
 
+    saved_rois = load_saved_tube_rois()
+    saved_panel_rois = load_saved_tube_panel_rois()
+    runtime_gui = None
+    if args.gui:
+        # Import lazily so the command-line mode does not require Qt at runtime.
+        from gui import RuntimeGui
+
+        runtime_gui = RuntimeGui()
+        runtime_gui.update_runtime(frame, "请选择或确认已保存的试管框选记录")
+        if not saved_rois:
+            runtime_gui._switch_page(2)
+            while not runtime_gui.closed and not runtime_gui.tube_rois:
+                runtime_gui.pump_events()
+                ok, next_frame = capture.read()
+                if not ok or next_frame is None:
+                    capture.release()
+                    raise RuntimeError("等待试管框选时无法读取摄像头画面")
+                frame = next_frame
+                runtime_gui.update_runtime(frame, "请在试管框选页完成上层或下层框选")
+            if runtime_gui.closed:
+                capture.release()
+                return
+            saved_rois = dict(runtime_gui.tube_rois)
+            saved_panel_rois = dict(runtime_gui.tube_panel_rois)
+    if not saved_rois:
+        capture.release()
+        parser.error("no saved tube ROI record; start with --gui and configure it in the Tube ROI page")
+
+    active_layer_offset = runtime_gui.current_layer_offset() if runtime_gui is not None else 0
     initial_panel = find_central_backlight_panel(frame)
-    selected_rois = [clamp_roi(roi, frame.shape) for roi in select_tube_rois(frame, args.display_width, args.display_height)]
-    relative_rois = (
-        [roi_to_panel_coordinates(roi, initial_panel) for roi in selected_rois]
-        if initial_panel is not None
-        else None
-    )
+    line_numbers = [
+        line_number
+        for line_number in sorted(saved_rois)
+        if active_layer_offset < line_number <= active_layer_offset + 5
+    ]
+    selected_rois = [
+        clamp_roi(
+            roi_from_panel_coordinates(saved_panel_rois[line_number], initial_panel)
+            if initial_panel is not None and line_number in saved_panel_rois
+            else saved_rois[line_number],
+            frame.shape,
+        )
+        for line_number in line_numbers
+    ]
+    relative_rois = [saved_panel_rois[line_number] for line_number in line_numbers] if all(
+        line_number in saved_panel_rois for line_number in line_numbers
+    ) else ([roi_to_panel_coordinates(roi, initial_panel) for roi in selected_rois] if initial_panel is not None else None)
     rois = selected_rois
     if initial_panel is None:
         print("首帧未识别到背光板：已保存四根试管框，等待后续画面捕获背光板。", flush=True)
     else:
         print("首帧背光板已识别，四根试管已完成相对板标定。", flush=True)
 
-    xiao_module, all_actions = load_xiao_line_functions()
-    worker = LineActionWorker(all_actions)
+    xiao_module = None
+    if args.arm_mode == "virtual":
+        all_actions = load_virtual_line_functions()
+        print("Virtual arm mode enabled: robot and Modbus hardware will not be accessed.", flush=True)
+    else:
+        xiao_module, all_actions = load_xiao_line_functions()
+    arm_pause_requested = False
+
+    def set_real_arm_paused(paused: bool) -> None:
+        """Pause/resume both physical arms using the vendor SDK trajectory API."""
+        nonlocal arm_pause_requested
+        if xiao_module is None:
+            return
+        if paused:
+            # Close the Python-side gate before sending the SDK pause command.
+            xiao_module.set_robot_command_paused(True)
+        if not paused and not arm_pause_requested:
+            xiao_module.set_robot_command_paused(False)
+            return
+        command_name = "rm_set_arm_pause" if paused else "rm_set_arm_continue"
+        for arm_name, arm_controller in (("右臂", xiao_module.arm), ("左臂", xiao_module.arm_left)):
+            try:
+                result = getattr(arm_controller, command_name)()
+            except Exception as error:
+                print(f"{arm_name}{'暂停' if paused else '继续'}指令发送失败：{error}", flush=True)
+                continue
+            if result != 0:
+                print(f"{arm_name}{'暂停' if paused else '继续'}指令返回状态：{result}", flush=True)
+        arm_pause_requested = paused
+        if not paused:
+            # Resume the controller first, then allow xiao.py to send the
+            # next queued motion or serial command.
+            xiao_module.set_robot_command_paused(False)
+
+    worker = LineActionWorker(
+        all_actions,
+        start_paused=runtime_gui is not None and runtime_gui.scheduling_paused,
+        pause_callback=set_real_arm_paused,
+    )
+    if runtime_gui is not None:
+        if xiao_module is not None:
+            xiao_module.set_robot_command_paused(True)
+        runtime_gui.set_robot_pause_handler(worker.set_paused)
     print(
         "已选择 %d 根试管，并按从左到右映射到 line_1 至 line_%d；每条右臂线每成功 1 次即触发对应左臂线。"
         % (len(rois), len(rois)),
@@ -109,19 +204,24 @@ def main() -> None:
         )
         if not writer.isOpened():
             worker.close()
-            xiao_module.arm.rm_delete_robot_arm()
+            if xiao_module is not None:
+                xiao_module.arm.rm_delete_robot_arm()
             capture.release()
             raise RuntimeError("无法创建录像文件：%s" % output)
 
-    low_started: list[Optional[float]] = [None] * len(rois)
-    triggered_while_low = [False] * len(rois)
-    last_records: list[Optional[dict[str, object]]] = [None] * len(rois)
+    low_started: dict[int, Optional[float]] = {line_number: None for line_number in line_numbers}
+    triggered_while_low = {line_number: False for line_number in line_numbers}
+    last_records: dict[int, Optional[dict[str, object]]] = {line_number: None for line_number in line_numbers}
     frame_index = 0
     camera_pause_started: Optional[float] = None
 
     try:
         while frame is not None:
             now = time.monotonic()
+            if runtime_gui is not None:
+                # Pausing in the UI freezes robot command dispatch only.
+                # Vision detection and low-level task creation remain active.
+                worker.set_paused(runtime_gui.scheduling_paused)
             camera_paused = worker.camera_paused()
             if camera_paused:
                 if camera_pause_started is None:
@@ -131,10 +231,10 @@ def main() -> None:
             else:
                 if camera_pause_started is not None:
                     paused_seconds = now - camera_pause_started
-                    low_started = [
-                        None if started is None else started + paused_seconds
-                        for started in low_started
-                    ]
+                    low_started = {
+                        line_number: None if started is None else started + paused_seconds
+                        for line_number, started in low_started.items()
+                    }
                     camera_pause_started = None
                     print("左臂动作完成：已恢复影像识别。", flush=True)
                 detected_panel = find_central_backlight_panel(frame)
@@ -174,7 +274,8 @@ def main() -> None:
                 )
 
             current_records: list[dict[str, object]] = []
-            for tube_index, roi in enumerate(rois):
+            for line_number, roi in zip(line_numbers, rois):
+                tube_index = line_number - 1
                 action_state, action_error = worker.state(tube_index)
                 if camera_paused:
                     # Do not run any image algorithm while the camera-mounted left arm moves.
@@ -186,16 +287,17 @@ def main() -> None:
                         args.limit,
                         "CAMERA PAUSED",
                         None,
-                        last_records[tube_index],
+                        last_records[line_number],
                     )
                     record["panel_detected"] = None
                     current_records.append(record)
                     continue
-                if action_state != IDLE:
-                    # 本轮触发已进入队列或正在执行。动作完成后恢复识别时，
-                    # 允许 LOW/NO LEVEL 从零重新计时并再次入队。
-                    low_started[tube_index] = None
-                    triggered_while_low[tube_index] = False
+                if action_state == RUNNING:
+                    # Only a line that is actively executing freezes this
+                    # tube's recognition.  Queued lines continue updating
+                    # their liquid level while robot dispatch is paused.
+                    low_started[line_number] = None
+                    triggered_while_low[line_number] = False
                     record = draw_tube(
                         result,
                         tube_index,
@@ -203,7 +305,7 @@ def main() -> None:
                         args.limit,
                         action_state,
                         action_error,
-                        last_records[tube_index],
+                        last_records[line_number],
                     )
                     record["panel_detected"] = detected_panel is not None
                     current_records.append(record)
@@ -220,27 +322,27 @@ def main() -> None:
                     args.limit,
                     action_state,
                     action_error,
-                    last_records[tube_index],
+                        last_records[line_number],
                     level_y=level_y if reliable else None,
                     confidence=confidence,
                     fill_ratio=fill_ratio,
                 )
                 record["panel_detected"] = detected_panel is not None
                 current_records.append(record)
-                last_records[tube_index] = record
+                last_records[line_number] = record
 
                 # 只有可靠检测到液面且高度达到 limit，才算安全状态。
                 # LOW 与 NO LEVEL 都计入未达到 limit 的持续时间。
                 if fill_ratio is not None and fill_ratio >= args.limit:
-                    low_started[tube_index] = None
-                    triggered_while_low[tube_index] = False
-                elif not triggered_while_low[tube_index]:
-                    if low_started[tube_index] is None:
-                        low_started[tube_index] = now
-                    elif now - low_started[tube_index] >= args.duration:
-                        if worker.enqueue(tube_index):
-                            triggered_while_low[tube_index] = True
-                            low_started[tube_index] = None
+                    low_started[line_number] = None
+                    triggered_while_low[line_number] = False
+                elif not triggered_while_low[line_number]:
+                    if low_started[line_number] is None:
+                        low_started[line_number] = now
+                    elif now - low_started[line_number] >= args.duration:
+                        if worker.enqueue_line(line_number):
+                            triggered_while_low[line_number] = True
+                            low_started[line_number] = None
                             print(
                                 "T%d 持续 %.1f 秒未检测到液面达到 limit，已加入 line_%d 动作队列。"
                                 % (tube_index + 1, args.duration, tube_index + 1),
@@ -249,11 +351,13 @@ def main() -> None:
 
             summary = {
                 "source": args.source,
+                "arm_mode": args.arm_mode,
                 "frame_index": frame_index,
                 "limit_ratio": args.limit,
                 "low_duration_seconds": args.duration,
                 "min_confidence": args.min_confidence,
                 "panel": list(detected_panel) if detected_panel is not None else None,
+                "tube_lines": line_numbers,
                 "normalized_tube_rois": [list(roi) for roi in relative_rois] if relative_rois is not None else None,
                 "tubes": current_records,
             }
@@ -261,11 +365,60 @@ def main() -> None:
 
             if writer is not None:
                 writer.write(result)
-            shown, _ = fit_for_display(result, args.display_width, args.display_height)
-            cv2.imshow("Four tube line controller", shown)
-            key = cv2.waitKey(1) & 0xFF
-            if key in (27, ord("q")):
-                break
+            if runtime_gui is not None:
+                states = ", ".join(
+                    "T%d %s" % (index + 1, record.get("action_state", "IDLE"))
+                    for index, record in enumerate(current_records)
+                )
+                if runtime_gui.scheduling_paused:
+                    task = (
+                        "机械臂指令已暂停；液位检测与任务入队继续"
+                        if not runtime_gui.scheduling_started
+                        else "机械臂指令已暂停；任务继续加入队列"
+                    )
+                else:
+                    task = states
+                runtime_gui.update_runtime(result, task, frame)
+                runtime_gui.pump_events()
+                if runtime_gui.closed:
+                    break
+                selected_layer_offset = runtime_gui.current_layer_offset()
+                if (
+                    runtime_gui.tube_rois != saved_rois
+                    or runtime_gui.tube_panel_rois != saved_panel_rois
+                    or selected_layer_offset != active_layer_offset
+                ):
+                    saved_rois = dict(runtime_gui.tube_rois)
+                    saved_panel_rois = dict(runtime_gui.tube_panel_rois)
+                    active_layer_offset = selected_layer_offset
+                    line_numbers = [
+                        line_number
+                        for line_number in sorted(saved_rois)
+                        if active_layer_offset < line_number <= active_layer_offset + 5
+                    ]
+                    rois = [
+                        clamp_roi(
+                            roi_from_panel_coordinates(saved_panel_rois[line_number], detected_panel)
+                            if detected_panel is not None and line_number in saved_panel_rois
+                            else saved_rois[line_number],
+                            frame.shape,
+                        )
+                        for line_number in line_numbers
+                    ]
+                    relative_rois = [saved_panel_rois[line_number] for line_number in line_numbers] if all(
+                        line_number in saved_panel_rois for line_number in line_numbers
+                    ) else None
+                    low_started = {line_number: low_started.get(line_number) for line_number in line_numbers}
+                    triggered_while_low = {
+                        line_number: triggered_while_low.get(line_number, False) for line_number in line_numbers
+                    }
+                    last_records = {line_number: last_records.get(line_number) for line_number in line_numbers}
+            else:
+                shown, _ = fit_for_display(result, args.display_width, args.display_height)
+                cv2.imshow("Four tube line controller", shown)
+                key = cv2.waitKey(1) & 0xFF
+                if key in (27, ord("q")):
+                    break
 
             ok, frame = capture.read()
             if not ok:
@@ -277,7 +430,8 @@ def main() -> None:
             writer.release()
         cv2.destroyAllWindows()
         worker.close()
-        xiao_module.arm.rm_delete_robot_arm()
+        if xiao_module is not None:
+            xiao_module.arm.rm_delete_robot_arm()
 
 
 if __name__ == "__main__":

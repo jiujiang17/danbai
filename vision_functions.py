@@ -18,6 +18,7 @@ import json
 import queue
 import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Callable, Optional, Tuple, Union
 
@@ -35,6 +36,149 @@ RUNNING = "RUNNING"
 Rect = Tuple[int, int, int, int]
 
 NormalizedRect = tuple[float, float, float, float]
+TUBE_ROI_CONFIG_PATH = Path("vision_json/tube_rois.json")
+
+
+def _valid_tube_rois(entries: object) -> dict[int, Rect]:
+    """Extract valid one-based tube ROI slots from serialized entries."""
+    if not isinstance(entries, list):
+        return {}
+    rois: dict[int, Rect] = {}
+    for entry in entries:
+        try:
+            index = int(entry["index"])
+            roi = tuple(int(value) for value in entry["roi"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if 1 <= index <= MAX_TUBES and len(roi) == 4 and roi[2] > 0 and roi[3] > 0:
+            rois[index] = roi
+    return rois
+
+
+def load_tube_roi_records(path: Path = TUBE_ROI_CONFIG_PATH) -> tuple[Optional[str], list[dict[str, object]]]:
+    """Load named ROI records, converting the former single-record format when needed."""
+    if not path.is_file():
+        return None, []
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return None, []
+
+    if not isinstance(payload, dict):
+        return None, []
+
+    if isinstance(payload.get("records"), list):
+        records = []
+        for raw_record in payload["records"]:
+            if not isinstance(raw_record, dict):
+                continue
+            record_id = str(raw_record.get("id", ""))
+            name = str(raw_record.get("name", ""))
+            if not record_id or not name:
+                continue
+            panel_rois: dict[int, NormalizedRect] = {}
+            for entry in raw_record.get("tubes", []):
+                try:
+                    index = int(entry["index"])
+                    panel_roi = tuple(float(value) for value in entry["panel_roi"])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                if 1 <= index <= MAX_TUBES and len(panel_roi) == 4 and panel_roi[2] > 0.0 and panel_roi[3] > 0.0:
+                    panel_rois[index] = panel_roi
+            records.append(
+                {
+                    "id": record_id,
+                    "name": name,
+                    "tubes": [
+                        {
+                            "index": index,
+                            "layer": "upper" if index <= 5 else "lower",
+                            "roi": list(roi),
+                            **({"panel_roi": list(panel_rois[index])} if index in panel_rois else {}),
+                        }
+                        for index, roi in sorted(_valid_tube_rois(raw_record.get("tubes")).items())
+                    ],
+                    "frame_size": raw_record.get("frame_size"),
+                    "screenshot": raw_record.get("screenshot"),
+                    "layer_screenshots": raw_record.get("layer_screenshots", {}),
+                    "layer_frame_sizes": raw_record.get("layer_frame_sizes", {}),
+                }
+            )
+        active_id = str(payload.get("active_record_id", "")) or None
+        if active_id not in {record["id"] for record in records}:
+            active_id = str(records[0]["id"]) if records else None
+        return active_id, records
+
+    legacy_rois = _valid_tube_rois(payload.get("tubes")) if isinstance(payload, dict) else {}
+    if not legacy_rois:
+        return None, []
+    return "default", [{
+        "id": "default",
+        "name": "默认记录",
+        "tubes": [
+            {"index": index, "layer": "upper" if index <= 5 else "lower", "roi": list(roi)}
+            for index, roi in sorted(legacy_rois.items())
+        ],
+        "frame_size": payload.get("frame_size"),
+        "screenshot": None,
+        "layer_screenshots": {},
+        "layer_frame_sizes": {},
+    }]
+
+
+def save_tube_roi_records(
+    records: list[dict[str, object]], active_record_id: Optional[str], path: Path = TUBE_ROI_CONFIG_PATH
+) -> None:
+    """Persist named ROI records and the record selected for the controller."""
+    payload = {"version": 2, "active_record_id": active_record_id, "records": records}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def load_saved_tube_rois(path: Path = TUBE_ROI_CONFIG_PATH) -> dict[int, Rect]:
+    """Load the ROI slots from the active named record."""
+    active_id, records = load_tube_roi_records(path)
+    for record in records:
+        if record["id"] == active_id:
+            return _valid_tube_rois(record["tubes"])
+    return {}
+
+
+def load_saved_tube_panel_rois(path: Path = TUBE_ROI_CONFIG_PATH) -> dict[int, NormalizedRect]:
+    """Load active-record tube rectangles normalized to their backlight panel."""
+    active_id, records = load_tube_roi_records(path)
+    for record in records:
+        if record["id"] != active_id:
+            continue
+        normalized: dict[int, NormalizedRect] = {}
+        for entry in record["tubes"]:
+            try:
+                index = int(entry["index"])
+                roi = tuple(float(value) for value in entry["panel_roi"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if 1 <= index <= MAX_TUBES and len(roi) == 4 and roi[2] > 0.0 and roi[3] > 0.0:
+                normalized[index] = roi
+        return normalized
+    return {}
+
+def save_tube_rois(
+    rois: dict[int, Rect], frame_size: Optional[tuple[int, int]] = None, path: Path = TUBE_ROI_CONFIG_PATH
+) -> None:
+    """Persist partial upper/lower tube selections as one shared record."""
+    tubes = [
+        {
+            "index": index,
+            "layer": "upper" if index <= 5 else "lower",
+            "roi": list(rois[index]),
+        }
+        for index in sorted(rois)
+        if 1 <= index <= MAX_TUBES
+    ]
+    record: dict[str, object] = {"id": uuid.uuid4().hex, "name": "默认记录", "tubes": tubes}
+    if frame_size is not None:
+        record["frame_size"] = list(frame_size)
+    save_tube_roi_records([record], str(record["id"]), path)
 
 
 
@@ -251,6 +395,7 @@ def find_central_backlight_panel(frame: np.ndarray) -> Optional[Rect]:
         x, y, width, height, area = (int(value) for value in stat)
         aspect_ratio = width / max(height, 1)
         center_x, center_y = centroid
+        rectangularity = area / max(width * height, 1)
         # 白色背光板在画面中间且明显宽于高；这些条件会排除顶部灯带、左右试管和底部容器。
         if width < image_w * 0.30 or height < image_h * 0.12:
             continue
@@ -260,9 +405,31 @@ def find_central_backlight_panel(frame: np.ndarray) -> Optional[Rect]:
             continue
         if not image_h * 0.30 <= center_y <= image_h * 0.90:
             continue
-        # 面积优先，同时轻微偏好靠近图像水平中心的候选，避免误选边缘高亮面。
+        # A backlight panel remains a dense, broad bright rectangle even when
+        # tubes partly occlude it. Isolated glare is usually sparse or has no
+        # sustained contrast against its immediate surroundings.
+        if rectangularity < 0.22:
+            continue
+        margin = max(8, min(width, height) // 8)
+        outer_x = max(0, x - margin)
+        outer_y = max(0, y - margin)
+        outer_right = min(image_w, x + width + margin)
+        outer_bottom = min(image_h, y + height + margin)
+        outer = gray[outer_y:outer_bottom, outer_x:outer_right]
+        ring_mask = np.ones(outer.shape, dtype=bool)
+        ring_mask[y - outer_y:y - outer_y + height, x - outer_x:x - outer_x + width] = False
+        if not ring_mask.any():
+            continue
+        panel_mean = float(np.mean(gray[y:y + height, x:x + width]))
+        ring_mean = float(np.mean(outer[ring_mask]))
+        local_contrast = panel_mean - ring_mean
+        if local_contrast < 16.0:
+            continue
+        # Area alone makes a large reflection win. Score full rectangular,
+        # locally bright panels higher while retaining the central-position bias.
         center_penalty = abs(center_x - image_w / 2.0) * height
-        candidates.append((area - 0.15 * center_penalty, (x, y, width, height)))
+        score = area * rectangularity * (1.0 + min(local_contrast, 100.0) / 100.0)
+        candidates.append((score - 0.15 * center_penalty, (x, y, width, height)))
 
     return max(candidates, default=(0.0, None), key=lambda item: item[0])[1]
 
@@ -404,13 +571,31 @@ def load_xiao_line_functions() -> tuple[object, tuple[Callable[[], None], ...]]:
     return xiao_module, actions
 
 
+def load_virtual_line_functions() -> tuple[Callable[[], None], ...]:
+    """Return no-op line actions for camera-only and UI testing."""
+
+    def make_action(line_number: int) -> Callable[[], None]:
+        def action() -> None:
+            print("virtual line_%d completed" % line_number, flush=True)
+
+        return action
+
+    return tuple(make_action(index) for index in range(1, 21))
+
+
 class LineActionWorker:
     """Single worker that prioritizes left-arm work and schedules paired tasks."""
 
     # 功能：初始化串行动作队列并启动后台工作线程。
     # 参数：actions 按已选试管编号顺序保存 line_1 到 line_20 的前 N 个函数。
     # 返回：无；对象创建后线程立即等待队列任务。
-    def __init__(self, actions: tuple[Callable[[], None], ...], left_trigger_count: int = 1) -> None:
+    def __init__(
+        self,
+        actions: tuple[Callable[[], None], ...],
+        left_trigger_count: int = 1,
+        start_paused: bool = False,
+        pause_callback: Optional[Callable[[bool], None]] = None,
+    ) -> None:
         if len(actions) != 20:
             raise ValueError("actions must contain line_1 through line_20")
         if left_trigger_count <= 0:
@@ -424,8 +609,33 @@ class LineActionWorker:
         self._right_completed = [0] * 10
         self._sequence = 0
         self._running_line: Optional[int] = None
+        self._execution_allowed = threading.Event()
+        self._paused = start_paused
+        self._pause_callback = pause_callback
+        if not start_paused:
+            self._execution_allowed.set()
         self._thread = threading.Thread(target=self._run, name="line-action-worker", daemon=True)
         self._thread.start()
+
+    def set_paused(self, paused: bool) -> None:
+        """Pause or resume dispatching queued robot line commands.
+
+        Queued lines remain queued while paused, so camera detection can keep
+        adding work without sending another command to either arm.
+        """
+        with self._lock:
+            changed = self._paused != paused
+            self._paused = paused
+        if paused:
+            self._execution_allowed.clear()
+        if changed and self._pause_callback is not None:
+            self._pause_callback(paused)
+        if not paused:
+            self._execution_allowed.set()
+
+    def paused(self) -> bool:
+        with self._lock:
+            return self._paused
 
     # 功能：将一根试管对应的 line 动作放入串行队列。
     # 参数：tube_index 是 0~3 的内部试管索引。
@@ -433,6 +643,12 @@ class LineActionWorker:
     def enqueue(self, tube_index: int) -> bool:
         """Queue a right-arm line by its zero-based tube index."""
         return self._enqueue_line(tube_index + 1)
+
+    def enqueue_line(self, line_number: int) -> bool:
+        """Queue a specific one-based right-arm line number."""
+        if not 1 <= line_number <= 10:
+            raise ValueError("line_number must be between 1 and 10")
+        return self._enqueue_line(line_number)
 
     def _enqueue_line(self, line_number: int) -> bool:
         if not 1 <= line_number <= 20:
@@ -471,6 +687,10 @@ class LineActionWorker:
             if line_number is None:
                 return
             line_index = line_number - 1
+
+            # Keep the queued task intact until the UI allows robot commands
+            # to be dispatched again.  The vision loop continues separately.
+            self._execution_allowed.wait()
 
             with self._lock:
                 self._states[line_index] = RUNNING
@@ -535,7 +755,7 @@ def draw_tube(
     cv2.line(frame, (x, limit_y), (x + width, limit_y), (0, 0, 255), 2)
     cv2.putText(frame, "%.0f%%" % (limit * 100), (x + 3, limit_y - 5), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (0, 0, 255), 1)
 
-    if action_state != IDLE:
+    if action_state == RUNNING:
         record = dict(last_record or {})
         record.update(
             {
@@ -565,7 +785,7 @@ def draw_tube(
         "fill_ratio": fill_ratio,
         "confidence": confidence,
         "recognition_paused": False,
-        "action_state": IDLE,
+        "action_state": action_state,
         "action_error": action_error,
         "limit_reached": bool(fill_ratio is not None and fill_ratio >= limit),
     }
