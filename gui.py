@@ -10,7 +10,7 @@ from typing import Optional
 
 import cv2
 from PySide6.QtCore import QEvent, QRect, Qt, QTimer
-from PySide6.QtGui import QColor, QCloseEvent, QIcon, QImage, QPainter, QPalette, QPen, QPixmap
+from PySide6.QtGui import QBrush, QColor, QCloseEvent, QConicalGradient, QIcon, QImage, QPainter, QPalette, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QDialog, QGroupBox, QHBoxLayout, QLabel,
     QFrame, QLineEdit, QMainWindow, QMessageBox, QPushButton, QSplitter,
@@ -56,6 +56,8 @@ QLabel#eyebrow { color: #64748B; font-size: 12px; font-weight: 600; }
 QLabel#pageTitle { color: #10233F; font-size: 24px; font-weight: 700; }
 QLabel#cardTitle { color: #172B4D; font-size: 16px; font-weight: 700; }
 QLabel#muted, QLabel#tubeState { color: #718096; }
+QFrame#tubeItem QLabel#muted { color: #475569; font-size: 13px; font-weight: 500; }
+QFrame#tubeItem QLabel#tubeState { color: #334155; font-size: 13px; font-weight: 600; }
 QLabel#statusPill { background: #E8F7EF; color: #16834B; border-radius: 12px; padding: 5px 10px; font-weight: 700; }
 QLabel#cameraHint { color: #D8E2F2; font-size: 16px; font-weight: 700; }
 QLabel#cameraSubHint { color: #91A4C1; }
@@ -66,7 +68,7 @@ QPushButton#navButton:checked { background: #E8F0FF; color: #2563EB; }
 QPushButton#primaryButton { background: #2563EB; border: none; border-radius: 8px; color: white; padding: 9px 16px; font-weight: 700; }
 QPushButton#primaryButton:hover { background: #1D4ED8; }
 QFrame#tubeItem:hover { border: 1px solid #93B4F8; background: #F7FAFF; }
-QLabel#tubeNumber { color: #2563EB; font-size: 16px; font-weight: 700; }
+QLabel#tubeNumber { color: #2563EB; font-size: 15px; font-weight: 700; }
 QLineEdit, QComboBox { background: white; border: 1px solid #CBD5E1; border-radius: 6px; padding: 7px; }
 QTableWidget { background: white; border: 1px solid #E5EAF1; border-radius: 8px; gridline-color: #E5EAF1; }
 QHeaderView::section { background: #F8FAFC; border: none; border-bottom: 1px solid #E5EAF1; padding: 8px; font-weight: 700; }
@@ -107,6 +109,62 @@ class AspectImageLabel(QLabel):
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         self._render_source_image()
+
+
+class RunningTubeCard(QFrame):
+    """A normal tube card with a soft animated border only while running."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._is_running = False
+        self._border_phase = 0
+        self._border_timer = QTimer(self)
+        self._border_timer.setInterval(40)
+        self._border_timer.timeout.connect(self._advance_border)
+
+    def set_running(self, running: bool) -> None:
+        if self._is_running == running:
+            return
+        self._is_running = running
+        if running:
+            self._border_timer.start()
+        else:
+            self._border_timer.stop()
+            self._border_phase = 0
+        self.update()
+
+    def _advance_border(self) -> None:
+        # 8° every 40 ms produces one calm 1.8-second loop.
+        self._border_phase = (self._border_phase + 8) % 360
+        self.update()
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        if not self._is_running:
+            return
+        border_rect = self.rect().adjusted(1, 1, -1, -1)
+        gradient = QConicalGradient(border_rect.center(), self._border_phase)
+        # A narrow light highlight travels over a stable deep-blue border,
+        # making the motion legible without using a flashing effect.
+        gradient.setColorAt(0.00, QColor("#1D4ED8"))
+        gradient.setColorAt(0.10, QColor("#2563EB"))
+        gradient.setColorAt(0.18, QColor("#93C5FD"))
+        gradient.setColorAt(0.24, QColor("#E0F2FE"))
+        gradient.setColorAt(0.30, QColor("#60A5FA"))
+        gradient.setColorAt(0.38, QColor("#1D4ED8"))
+        gradient.setColorAt(0.78, QColor("#1D4ED8"))
+        gradient.setColorAt(0.90, QColor("#2563EB"))
+        gradient.setColorAt(1.00, QColor("#1D4ED8"))
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setOpacity(0.28)
+        painter.setPen(QPen(QBrush(gradient), 5))
+        painter.drawRoundedRect(border_rect, 11, 11)
+        painter.setOpacity(1.0)
+        painter.setPen(QPen(QBrush(gradient), 3))
+        painter.drawRoundedRect(border_rect, 11, 11)
+        painter.end()
 
 
 COPY_ICON_PATH = Path(__file__).resolve().parent / "assets" / "copy.svg"
@@ -588,30 +646,34 @@ class RuntimeGui(QMainWindow):
         task_note = QLabel("液位状态与任务调度会随检测画面更新")
         task_note.setObjectName("muted")
         task_layout.addWidget(task_note)
-        self.task_label = QLabel("机械臂指令已暂停；液位检测与任务入队继续")
-        self.task_label.setWordWrap(True)
-        self.task_label.setStyleSheet("font-size: 18px; font-weight: bold; padding: 8px 0;")
-        task_layout.addWidget(self.task_label)
 
         tubes_grid = QGridLayout()
         tubes_grid.setHorizontalSpacing(10)
         tubes_grid.setVerticalSpacing(10)
+        self.tube_cards: dict[int, RunningTubeCard] = {}
+        self.tube_sample_labels: dict[int, QLabel] = {}
+        self.tube_state_labels: dict[int, QLabel] = {}
         for index in range(10):
-            tube_item = QFrame()
+            tube_item = RunningTubeCard()
             tube_item.setObjectName("tubeItem")
-            tube_item.setMinimumHeight(78)
+            tube_item.setMinimumHeight(88)
             tube_layout = QVBoxLayout(tube_item)
-            tube_layout.setContentsMargins(12, 10, 12, 10)
-            tube_layout.setSpacing(3)
+            tube_layout.setContentsMargins(10, 8, 10, 8)
+            tube_layout.setSpacing(2)
             tube_number = QLabel(f"试管 {index + 1:02d}")
             tube_number.setObjectName("tubeNumber")
             tube_layout.addWidget(tube_number)
-            tube_info = QLabel("样本：-")
+            tube_info = QLabel("样本：")
             tube_info.setObjectName("muted")
+            tube_info.setWordWrap(True)
             tube_layout.addWidget(tube_info)
-            tube_state = QLabel("状态：等待检测")
+            tube_state = QLabel("状态：等待加试剂")
             tube_state.setObjectName("tubeState")
+            tube_state.setWordWrap(True)
             tube_layout.addWidget(tube_state)
+            self.tube_sample_labels[index + 1] = tube_info
+            self.tube_state_labels[index + 1] = tube_state
+            self.tube_cards[index + 1] = tube_item
             tubes_grid.addWidget(tube_item, index // 5, index % 5)
         for column in range(5):
             tubes_grid.setColumnStretch(column, 1)
@@ -1364,9 +1426,18 @@ class RuntimeGui(QMainWindow):
         self._refresh_coordinate_tree()
         self._show_toast(f"“{name}”坐标已保存")
 
-    def update_runtime(self, frame, task: str, selection_frame=None) -> None:
+    def update_runtime(self, frame, task: str, selection_frame=None, tube_task_info=None) -> None:
         """Refresh the monitoring UI from main.py's detection loop."""
-        self.task_label.setText(task)
+        if tube_task_info is not None:
+            for tube_number, sample_label in self.tube_sample_labels.items():
+                action_state, reagent, last_reagent = tube_task_info.get(tube_number, ("IDLE", None, None))
+                sample_label.setText(f"样本：{last_reagent or ''}")
+                state_label = self.tube_state_labels[tube_number]
+                self.tube_cards[tube_number].set_running(action_state == "RUNNING")
+                if action_state == "RUNNING":
+                    state_label.setText(f"状态：正在加{reagent or '试剂'}")
+                else:
+                    state_label.setText(f"状态：等待加{reagent or '试剂'}")
         self.latest_frame = (selection_frame if selection_frame is not None else frame).copy()
         self.latest_layer_frames[self.current_layer_selector.currentIndex() * 5] = self.latest_frame.copy()
         self.camera_image = _qimage_from_bgr(frame)

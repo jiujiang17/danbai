@@ -12,7 +12,6 @@ import cv2
 from vision_functions import (
     IDLE,
     LineActionWorker,
-    RUNNING,
     clamp_roi,
     configure_camera_exposure,
     draw_tube,
@@ -47,7 +46,7 @@ def main() -> None:
     parser.add_argument("--auto-exposure", choices=("keep", "auto", "manual"), default="keep")
     parser.add_argument("--exposure", type=float)
     parser.add_argument("--gain", type=float)
-    parser.add_argument("--warmup-frames", type=int, default=45)
+    parser.add_argument("--warmup-frames", type=int, default=90, help="number of frames to read before starting detection")
     parser.add_argument("--record", help="annotated MP4 output")
     parser.add_argument("--json", dest="json_path", default="output/four_tube_line_control.json")
     parser.add_argument("--fps", type=float, default=30.0)
@@ -55,8 +54,9 @@ def main() -> None:
     parser.add_argument("--display-height", type=int, default=720)
     parser.add_argument(
         "--gui",
-        action="store_true",
-        help="use the Qt runtime UI for ROI selection and live monitoring",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="use the Qt runtime UI for ROI selection and live monitoring (default; use --no-gui for command-line mode)",
     )
     parser.add_argument(
         "--arm-mode",
@@ -116,7 +116,7 @@ def main() -> None:
             saved_panel_rois = dict(runtime_gui.tube_panel_rois)
     if not saved_rois:
         capture.release()
-        parser.error("no saved tube ROI record; start with --gui and configure it in the Tube ROI page")
+        parser.error("no saved tube ROI record; start the GUI and configure it in the Tube ROI page")
 
     active_layer_offset = runtime_gui.current_layer_offset() if runtime_gui is not None else 0
     initial_panel = find_central_backlight_panel(frame)
@@ -149,42 +149,25 @@ def main() -> None:
         print("Virtual arm mode enabled: robot and Modbus hardware will not be accessed.", flush=True)
     else:
         xiao_module, all_actions = load_xiao_line_functions()
-    arm_pause_requested = False
 
-    def set_real_arm_paused(paused: bool) -> None:
-        """Pause/resume both physical arms using the vendor SDK trajectory API."""
-        nonlocal arm_pause_requested
-        if xiao_module is None:
-            return
-        if paused:
-            # Close the Python-side gate before sending the SDK pause command.
-            xiao_module.set_robot_command_paused(True)
-        if not paused and not arm_pause_requested:
-            xiao_module.set_robot_command_paused(False)
-            return
-        command_name = "rm_set_arm_pause" if paused else "rm_set_arm_continue"
-        for arm_name, arm_controller in (("右臂", xiao_module.arm), ("左臂", xiao_module.arm_left)):
-            try:
-                result = getattr(arm_controller, command_name)()
-            except Exception as error:
-                print(f"{arm_name}{'暂停' if paused else '继续'}指令发送失败：{error}", flush=True)
-                continue
-            if result != 0:
-                print(f"{arm_name}{'暂停' if paused else '继续'}指令返回状态：{result}", flush=True)
-        arm_pause_requested = paused
-        if not paused:
-            # Resume the controller first, then allow xiao.py to send the
-            # next queued motion or serial command.
-            xiao_module.set_robot_command_paused(False)
+    # The GUI controls the worker's dispatch gate.  For a real arm it also
+    # closes xiao.py's per-command gate, so pausing during a multi-step task
+    # prevents the next motion/Modbus instruction from being sent.
+    start_paused = runtime_gui is not None and runtime_gui.scheduling_paused
+    if xiao_module is not None:
+        xiao_module.set_robot_command_paused(start_paused)
+
+    def on_worker_pause_changed(paused: bool) -> None:
+        if xiao_module is not None:
+            xiao_module.set_robot_command_paused(paused)
 
     worker = LineActionWorker(
         all_actions,
-        start_paused=runtime_gui is not None and runtime_gui.scheduling_paused,
-        pause_callback=set_real_arm_paused,
+        start_paused=start_paused,
+        pause_callback=on_worker_pause_changed,
+        task_detail_provider=xiao_module.next_bottle_reagent if xiao_module is not None else None,
     )
     if runtime_gui is not None:
-        if xiao_module is not None:
-            xiao_module.set_robot_command_paused(True)
         runtime_gui.set_robot_pause_handler(worker.set_paused)
     print(
         "已选择 %d 根试管，并按从左到右映射到 line_1 至 line_%d；每条右臂线每成功 1 次即触发对应左臂线。"
@@ -218,10 +201,6 @@ def main() -> None:
     try:
         while frame is not None:
             now = time.monotonic()
-            if runtime_gui is not None:
-                # Pausing in the UI freezes robot command dispatch only.
-                # Vision detection and low-level task creation remain active.
-                worker.set_paused(runtime_gui.scheduling_paused)
             camera_paused = worker.camera_paused()
             if camera_paused:
                 if camera_pause_started is None:
@@ -292,10 +271,9 @@ def main() -> None:
                     record["panel_detected"] = None
                     current_records.append(record)
                     continue
-                if action_state == RUNNING:
-                    # Only a line that is actively executing freezes this
-                    # tube's recognition.  Queued lines continue updating
-                    # their liquid level while robot dispatch is paused.
+                if action_state != IDLE:
+                    # 本轮触发已进入队列或正在执行。动作完成后恢复识别时，
+                    # 允许 LOW/NO LEVEL 从零重新计时并再次入队。
                     low_started[line_number] = None
                     triggered_while_low[line_number] = False
                     record = draw_tube(
@@ -370,15 +348,13 @@ def main() -> None:
                     "T%d %s" % (index + 1, record.get("action_state", "IDLE"))
                     for index, record in enumerate(current_records)
                 )
-                if runtime_gui.scheduling_paused:
-                    task = (
-                        "机械臂指令已暂停；液位检测与任务入队继续"
-                        if not runtime_gui.scheduling_started
-                        else "机械臂指令已暂停；任务继续加入队列"
-                    )
-                else:
-                    task = states
-                runtime_gui.update_runtime(result, task, frame)
+                task = "New tasks paused" if runtime_gui.scheduling_paused else states
+                tube_task_info = {}
+                for line_number in line_numbers:
+                    action_state, _action_error, current_reagent, last_reagent = worker.task_info(line_number - 1)
+                    next_reagent = current_reagent or worker.next_task_detail(line_number - 1)
+                    tube_task_info[line_number] = (action_state, next_reagent, last_reagent)
+                runtime_gui.update_runtime(result, task, frame, tube_task_info)
                 runtime_gui.pump_events()
                 if runtime_gui.closed:
                     break

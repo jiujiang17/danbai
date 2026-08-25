@@ -334,31 +334,37 @@ def next_qiangtou_position() -> tuple[int, int]:
         _qiangtou_board_x = (_qiangtou_board_x + 1) % 9
     return position
 
-# 每个 line 独立保存一个 2 x 4 瓶子坐标进度，互不影响。
-# 每套坐标顺序：(0, 0) -> (0, 1) -> ... -> (1, 3) -> (0, 0)。
-_bottle_positions = {
-    1: [0, 0],
-    2: [0, 0],
-    3: [0, 0],
-    4: [0, 0],
-    5: [0, 0],
+# 每个 line 独立保存瓶子坐标进度，互不影响。
+# 瓶位 (0, 3) 不参与取液循环。
+_bottle_position_cycle = (
+    (0, 0), (0, 1), (0, 2),
+    (1, 0), (1, 1), (1, 2), (1, 3),
+)
+_bottle_reagents = {
+    position: f"{index}号试剂"
+    for index, position in enumerate(_bottle_position_cycle, start=1)
 }
+_bottle_positions = {line_number: 0 for line_number in range(1, 6)}
+_bottle_position_lock = threading.Lock()
 
 def next_bottle_position(line_number: int) -> tuple[int, int]:
-    """返回指定 line 的当前瓶子坐标，并仅推进该 line 的下一坐标。"""
+    """返回指定 line 的当前瓶子坐标，并推进到下一个有效瓶位。"""
     if line_number not in _bottle_positions:
-        raise ValueError("line_number 必须在 1~4 范围内")
-
-    position = _bottle_positions[line_number]
-    bottle_x, bottle_y = position
-    result = (bottle_x, bottle_y)
-
-    bottle_y += 1
-    if bottle_y > 3:
-        bottle_y = 0
-        bottle_x = (bottle_x + 1) % 2
-    _bottle_positions[line_number] = [bottle_x, bottle_y]
+        raise ValueError("line_number 必须在 1~5 范围内")
+    with _bottle_position_lock:
+        position_index = _bottle_positions[line_number]
+        result = _bottle_position_cycle[position_index]
+        _bottle_positions[line_number] = (position_index + 1) % len(_bottle_position_cycle)
     return result
+
+
+def next_bottle_reagent(line_number: int) -> str:
+    """Return the reagent that the specified line will add next without advancing it."""
+    if line_number not in _bottle_positions:
+        raise ValueError("line_number 必须在 1~5 范围内")
+    with _bottle_position_lock:
+        position = _bottle_position_cycle[_bottle_positions[line_number]]
+    return _bottle_reagents[position]
 
 # line_11~line_15 分别固定对应试管盘第 1~5 列（i=0~4），
 # 每条 line 独立沿该列按 j=6~0 循环放置。
