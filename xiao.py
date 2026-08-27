@@ -111,10 +111,10 @@ def load_env_file(path: str = ".env") -> None:
         return
     with open(path, encoding="utf-8") as env_file:
         for raw_line in env_file:
-            line = raw_line.strip()
-            if not line or line.startswith("#") or "=" not in line:
+            line = raw_line.strip()#strip() 用来去掉字符串开头和结尾的空白字符。空白字符包括空格、换行符 \n、制表符 \t 等
+            if not line or line.startswith("#") or "=" not in line:#startswith() 用来判断字符串是否以某段文字开头
                 continue
-            key, value = line.split("=", 1)
+            key, value = line.split("=", 1)#按等号 = 分割字符串，但最多只分割一次。
             os.environ.setdefault(key.strip(), value.strip())
 
 
@@ -131,7 +131,7 @@ _left_arm_controller = RoboticArm(rm_thread_mode_e.RM_TRIPLE_MODE_E)
 # 创建到机械臂控制器的网络连接。请根据实际控制器配置修改 IP 地址和端口。
 # handle.id 用于确认 SDK 成功建立连接。
 handle_left = _left_arm_controller.rm_create_robot_arm(LEFT_ARM_HOST, LEFT_ARM_PORT)
-arm = _PausableRobotArm(_right_arm_controller)
+arm_right = _PausableRobotArm(_right_arm_controller)
 arm_left = _PausableRobotArm(_left_arm_controller)
 print(handle_left.id)
 gun_command = {
@@ -276,7 +276,7 @@ def board_to_real_bottle(i: int, j: int, location: str) -> list[float]:
 
     origin_x, origin_y, top_z, rx, ry, rz = bottle_base_coordinate
     bottom_z = top_z - 0.143719
-    step = 0.082
+    step = 0.078
 
     x = origin_x + i * step
     y = origin_y + j * step
@@ -340,12 +340,21 @@ _bottle_position_cycle = (
     (0, 0), (0, 1), (0, 2),
     (1, 0), (1, 1), (1, 2), (1, 3),
 )
+_bottle_positions = {line_number: 0 for line_number in range(1, 6)}
+_bottle_position_lock = threading.Lock()
 _bottle_reagents = {
     position: f"{index}号试剂"
     for index, position in enumerate(_bottle_position_cycle, start=1)
 }
-_bottle_positions = {line_number: 0 for line_number in range(1, 6)}
-_bottle_position_lock = threading.Lock()
+
+
+def next_bottle_reagent(line_number: int) -> str:
+    """返回指定线路下一次将使用的试剂名称，但不推进瓶位。"""
+    if line_number not in _bottle_positions:
+        raise ValueError("line_number 必须在 1~5 范围内")
+    with _bottle_position_lock:
+        position = _bottle_position_cycle[_bottle_positions[line_number]]
+    return _bottle_reagents[position]
 
 def next_bottle_position(line_number: int) -> tuple[int, int]:
     """返回指定 line 的当前瓶子坐标，并推进到下一个有效瓶位。"""
@@ -356,15 +365,6 @@ def next_bottle_position(line_number: int) -> tuple[int, int]:
         result = _bottle_position_cycle[position_index]
         _bottle_positions[line_number] = (position_index + 1) % len(_bottle_position_cycle)
     return result
-
-
-def next_bottle_reagent(line_number: int) -> str:
-    """Return the reagent that the specified line will add next without advancing it."""
-    if line_number not in _bottle_positions:
-        raise ValueError("line_number 必须在 1~5 范围内")
-    with _bottle_position_lock:
-        position = _bottle_position_cycle[_bottle_positions[line_number]]
-    return _bottle_reagents[position]
 
 # line_11~line_15 分别固定对应试管盘第 1~5 列（i=0~4），
 # 每条 line 独立沿该列按 j=6~0 循环放置。
@@ -392,38 +392,38 @@ def _run_right_line(line_number: int) -> None:
     """执行指定的右臂线路。"""
     refresh_applied_ui_coordinates()
     send_modbus_rtu_data(data_hex=gun_command["电机复位"])
-    print(arm.rm_movej([56.1,5.582,-111.99,23.454,-51.194,75.227],10,0,0,1))
+    print(arm_right.rm_movej([49.559,11.432,-116.746,25.644,-54.809,68.63],5,0,0,1))
     qiangtou_board_x, qiangtou_board_y = next_qiangtou_position()
     target_pose = board_to_real_qingtou(qiangtou_board_x, qiangtou_board_y, "middle")
-    print(arm.rm_movel(target_pose,60,0,0,1))
+    print(arm_right.rm_movel(target_pose,30,0,0,1))
     target_pose = board_to_real_qingtou(qiangtou_board_x, qiangtou_board_y, "bottom")
-    print(arm.rm_movel(target_pose,60,0,0,1))
+    print(arm_right.rm_movel(target_pose,30,0,0,1))
     target_pose = board_to_real_qingtou(qiangtou_board_x, qiangtou_board_y, "top")
-    print(arm.rm_movel(target_pose,60,0,0,1))   
-    print(arm.rm_movej([95.658,6.539,-99.615,22.372,-57.823,94.277],30,0,0,1)) #过渡
-    print(arm.rm_movej([126.103,-19.533,-107.048,-9.853,-31.507,154.345],30,0,0,1))#瓶口上方
+    print(arm_right.rm_movel(target_pose,30,0,0,1))   
+    print(arm_right.rm_movej([95.658,6.539,-99.615,22.372,-57.823,94.277],15,0,0,1)) #过渡
+    print(arm_right.rm_movej([126.103,-19.533,-107.048,-9.853,-31.507,154.345],15,0,0,1))#瓶口上方
     send_modbus_rtu_data(data_hex=gun_command["首次吸液"])
     bottle_board_x, bottle_board_y = next_bottle_position(line_number)
-    print(arm.rm_movel(board_to_real_bottle(bottle_board_x, bottle_board_y,"top"),60,0,0,1))
-    print(arm.rm_movel(board_to_real_bottle(bottle_board_x, bottle_board_y,"bottom"),60,0,0,1))
+    print(arm_right.rm_movel(board_to_real_bottle(bottle_board_x, bottle_board_y,"top"),30,0,0,1))
+    print(arm_right.rm_movel(board_to_real_bottle(bottle_board_x, bottle_board_y,"bottom"),30,0,0,1))
     for _ in range(3):
         send_modbus_rtu_data(data_hex=gun_command["二次吸液1ml"])
         time.sleep(1.5)  # 等待本次吸液完成
-    print(arm.rm_movel(board_to_real_bottle(bottle_board_x, bottle_board_y,"top"),60,0,0,1))
+    print(arm_right.rm_movel(board_to_real_bottle(bottle_board_x, bottle_board_y,"top"),30,0,0,1))
     send_modbus_rtu_data(data_hex=gun_command["二次吸液1ml"])
-    print(arm.rm_movej([126.103,-19.533,-107.048,-9.853,-31.507,154.345],30,0,0,1))
-    print(arm.rm_movej([118.63,-19.441,-132.183,-36.886,-0.657,142.539],30,0,0,1))  
-    print(arm.rm_movej([80.663,-61.96,-131.187,-51.065,61.404,124.961],30,0,0,1)) #tubeji_right一层前面
-    print(arm.rm_movel([0.057387,0.283218,0.357271,0.304,0.884,2.794],30,0,0,1))  #tubeji_right二层前面
-    print(arm.rm_movel(board_to_real_tubejia_right(line_number),60,0,0,1))
+    print(arm_right.rm_movej([126.103,-19.533,-107.048,-9.853,-31.507,154.345],15,0,0,1))
+    print(arm_right.rm_movej([118.63,-19.441,-132.183,-36.886,-0.657,142.539],15,0,0,1))  
+    print(arm_right.rm_movej([80.663,-61.96,-131.187,-51.065,61.404,124.961],15,0,0,1)) #tubeji_right一层前面
+    print(arm_right.rm_movel([0.057387,0.283218,0.357271,0.304,0.884,2.794],15,0,0,1))  #tubeji_right二层前面
+    print(arm_right.rm_movel(board_to_real_tubejia_right(line_number),30,0,0,1))
     send_modbus_rtu_data(data_hex=gun_command["吐尽液体"])
     time.sleep(1)
-    print(arm.rm_movel([0.16691,0.367901,0.352317,0.303,0.883,2.793],60,0,0,1)) #过渡
-    print(arm.rm_movej([98.738, -26.835, -85.222, -82.224, -7.202, 205.232],30,0,0,1)) #垃圾桶上方
-    print(arm.rm_movel(lijitong_base_coordinate,30,0,0,1)) #垃圾桶上方
+    print(arm_right.rm_movel([0.16691,0.367901,0.352317,0.303,0.883,2.793],30,0,0,1)) #过渡
+    print(arm_right.rm_movej([92.908,-18.66,-85.205,-10.35,-22.149,132.854],15,0,0,1)) #垃圾桶上方
+    print(arm_right.rm_movel(lijitong_base_coordinate,15,0,0,1)) #垃圾桶上方
     send_modbus_rtu_data(data_hex=gun_command["退枪头"]) 
-    time.sleep(1)
-    print(arm.rm_movej([95.659,6.539,-99.615,22.373,-57.821,94.279],30,0,0,1)) #过渡
+    time.sleep(1.5)
+    print(arm_right.rm_movej([49.559,11.432,-116.746,25.644,-54.809,68.63],15,0,0,1)) #过渡
     # 实现右臂线路的逻辑
 def line_1():
     _run_right_line(1)
@@ -490,7 +490,7 @@ def _run_left_line(line_number: int) -> None:
     print(arm_left.rm_movej([24.621,-21.742,-120.282,105.227,109.166,-126.772], 20, 0, 0, 1))#front
     print(arm_left.rm_movej([22.093,-51.043,-105.334,107.462,89.247,-115.136], 20, 0, 0, 1))
     print(arm_left.rm_movel([0.154335,-0.121335,-0.238573,-3.042,1.505,1.734], 20, 0, 0, 1))
-    print(arm_left.rm_movej([-89.872,-85.053,-107.922,1.242,103.657,-88.847], 5, 0, 0, 1))
+    print(arm_left.rm_movej([-95.773,-85.05,-102.041,-5.365,100.428,-90.39], 5, 0, 0, 1))
     print(arm_left.rm_movel([0.059938,-0.37466,0.077475,0.674,1.546,-0.884], 20, 0, 0, 1))
     print(arm_left.rm_movel(board_to_real_tubejia_left(tubejia_position,"front"), 20, 0, 0, 1))
     print(arm_left.rm_movel(board_to_real_tubejia_left(tubejia_position,"inner_up"), 20, 0, 0, 1))
@@ -500,7 +500,7 @@ def _run_left_line(line_number: int) -> None:
     print(arm_left.rm_movel(board_to_real_tubejia_left(tubejia_position,"inner_up"), 20, 0, 0, 1))
     print(arm_left.rm_movel(board_to_real_tubejia_left(tubejia_position,"front"), 20, 0, 0, 1))
     print(arm_left.rm_movel([0.059938,-0.37466,0.077475,0.674,1.546,-0.884], 20, 0, 0, 1))
-    print(arm_left.rm_movej([-89.872,-85.053,-107.922,1.242,103.657,-88.847], 5, 0, 0, 1))
+    print(arm_left.rm_movej([-95.773,-85.05,-102.041,-5.365,100.428,-90.39], 5, 0, 0, 1))
 def line_11():
     _run_left_line(11)
 def line_12():
@@ -528,9 +528,15 @@ if __name__ == "__main__":
         #     line_2()
         # line_15()
         # print(arm_left.rm_movej([-89.872,-85.053,-107.922,1.242,103.657,-88.847], 5, 0, 0, 1))
-        print(arm_left.rm_movel(board_to_real_tubejia_left(5,"front"), 20, 0, 0, 1))
-        # print(arm.rm_movej([56.1,5.582,-111.99,23.454,-51.194,75.227],5,0,0,1))
-        # print(arm.rm_movel(board_to_real_qingtou(1, 8, "middle"), 20, 0, 0, 1))
+        # print(arm_left.rm_movel(board_to_real_tubejia_left(5,"front"), 20, 0, 0, 1))
+        # print(arm_right.rm_movej([56.1,5.582,-111.99,23.454,-51.194,75.227],5,0,0,1))
+        # print(arm_right.rm_movel(board_to_real_qingtou(0, 0, "middle"), 20, 0, 0, 1))
+        # print(arm_right.rm_movel(board_to_real_tubejia_right(6),10,0,0,1))
+        # print(arm_left.rm_movel(board_to_real_tubejia_left(1,"front"),10,0,0,1))
+        # print(arm_left.rm_movel(board_to_real_tubejia_left(1,"inner_up"),10,0,0,1))
+        # print(arm_right.rm_movel(board_to_real_bottle(1,0, "top"), 20, 0, 0, 1))
+        # line_1()
+        print(arm_right.rm_movej([92.908,-18.66,-85.205,-10.35,-22.149,132.854],15,0,0,1))
         pass
     finally:
-        arm.rm_delete_robot_arm()
+        arm_right.rm_delete_robot_arm()

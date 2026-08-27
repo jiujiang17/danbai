@@ -595,6 +595,7 @@ class LineActionWorker:
         left_trigger_count: int = 1,
         start_paused: bool = False,
         pause_callback: Optional[Callable[[bool], None]] = None,
+        task_detail_provider: Optional[Callable[[int], Optional[str]]] = None,
     ) -> None:
         if len(actions) != 20:
             raise ValueError("actions must contain line_1 through line_20")
@@ -606,10 +607,14 @@ class LineActionWorker:
         self._lock = threading.Lock()
         self._states = [IDLE] * 20
         self._errors: list[Optional[str]] = [None] * 20
+        self._task_details: list[Optional[str]] = [None] * 20
+        self._last_completed_details: list[Optional[str]] = [None] * 20
+        self._task_detail_provider = task_detail_provider
         self._right_completed = [0] * 10
         self._sequence = 0
         self._running_line: Optional[int] = None
         self._execution_allowed = threading.Event()
+        self._closing = threading.Event()
         self._paused = start_paused
         self._pause_callback = pause_callback
         if not start_paused:
@@ -654,11 +659,13 @@ class LineActionWorker:
         if not 1 <= line_number <= 20:
             raise ValueError("line_number must be between 1 and 20")
         index = line_number - 1
+        detail = self._task_detail_for(line_number)
         with self._lock:
             if self._states[index] != IDLE:
                 return False
             self._states[index] = QUEUED
             self._errors[index] = None
+            self._task_details[index] = detail
             sequence = self._sequence
             self._sequence += 1
         # Smaller priority is dequeued first: left arm (11--20) precedes right arm.
@@ -672,6 +679,28 @@ class LineActionWorker:
     def state(self, tube_index: int) -> tuple[str, Optional[str]]:
         with self._lock:
             return self._states[tube_index], self._errors[tube_index]
+
+    def task_info(self, tube_index: int) -> tuple[str, Optional[str], Optional[str], Optional[str]]:
+        """Return state, error, queued/running detail, and last completed detail."""
+        with self._lock:
+            return (
+                self._states[tube_index],
+                self._errors[tube_index],
+                self._task_details[tube_index],
+                self._last_completed_details[tube_index],
+            )
+
+    def next_task_detail(self, tube_index: int) -> Optional[str]:
+        """Return the detail that would be assigned to this tube's next task."""
+        return self._task_detail_for(tube_index + 1)
+
+    def _task_detail_for(self, line_number: int) -> Optional[str]:
+        if self._task_detail_provider is None:
+            return None
+        try:
+            return self._task_detail_provider(line_number)
+        except (KeyError, TypeError, ValueError):
+            return None
 
     def camera_paused(self) -> bool:
         """Whether the left arm is currently moving the camera."""
@@ -690,11 +719,19 @@ class LineActionWorker:
 
             # Keep the queued task intact until the UI allows robot commands
             # to be dispatched again.  The vision loop continues separately.
-            self._execution_allowed.wait()
-
-            with self._lock:
-                self._states[line_index] = RUNNING
-                self._running_line = line_number
+            while True:
+                self._execution_allowed.wait()
+                if self._closing.is_set():
+                    return
+                with self._lock:
+                    # A pause can occur between Event.wait() returning and
+                    # this task being marked RUNNING.  Re-checking here keeps
+                    # that task queued instead of starting it after Pause.
+                    if self._paused:
+                        continue
+                    self._states[line_index] = RUNNING
+                    self._running_line = line_number
+                    break
             print("开始执行 line_%d。" % line_number, flush=True)
             succeeded = False
             try:
@@ -706,6 +743,9 @@ class LineActionWorker:
                 print("line_%d 执行失败：%s" % (line_number, error), flush=True)
             finally:
                 with self._lock:
+                    if succeeded:
+                        self._last_completed_details[line_index] = self._task_details[line_index]
+                    self._task_details[line_index] = None
                     self._states[line_index] = IDLE
                     self._running_line = None
                 print("line_%d 执行结束。" % line_number, flush=True)
@@ -726,10 +766,14 @@ class LineActionWorker:
     # 参数：无。
     # 返回：无；不会强制中断正在执行的机械臂动作。
     def close(self) -> None:
+        self._closing.set()
+        # Wake a worker which is waiting behind the Pause gate.  _run checks
+        # _closing before it can dispatch a queued robot action.
+        self._execution_allowed.set()
         with self._lock:
             sequence = self._sequence
             self._sequence += 1
-        self._queue.put((2, sequence, None))
+        self._queue.put((-1, sequence, None))
         self._thread.join()
 
 
