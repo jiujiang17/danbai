@@ -98,6 +98,16 @@ def main() -> None:
         from gui import RuntimeGui
 
         runtime_gui = RuntimeGui()
+        def update_camera_exposure(
+            auto_exposure: str, exposure: Optional[float]
+        ) -> tuple[float, float]:
+            configure_camera_exposure(capture, auto_exposure, exposure, None)
+            return (
+                float(capture.get(cv2.CAP_PROP_AUTO_EXPOSURE)),
+                float(capture.get(cv2.CAP_PROP_EXPOSURE)),
+            )
+
+        runtime_gui.set_camera_exposure_handler(update_camera_exposure)
         runtime_gui.update_runtime(frame, "请选择或确认已保存的试管框选记录")
         if not saved_rois:
             runtime_gui._switch_page(2)
@@ -170,7 +180,7 @@ def main() -> None:
     if runtime_gui is not None:
         runtime_gui.set_robot_pause_handler(worker.set_paused)
     print(
-        "已选择 %d 根试管，并按从左到右映射到 line_1 至 line_%d；每条右臂线每成功 1 次即触发对应左臂线。"
+        "已选择 %d 根试管，并按从左到右映射到 line_1 至 line_%d；液位不足时先执行对应左臂线，再执行右臂线。"
         % (len(rois), len(rois)),
         flush=True,
     )
@@ -258,15 +268,18 @@ def main() -> None:
                 action_state, action_error = worker.state(tube_index)
                 if camera_paused:
                     # Do not run any image algorithm while the camera-mounted left arm moves.
-                    # last_records is intentionally retained as the camera's detection memory.
-                    record = draw_tube(
-                        result,
-                        tube_index,
-                        roi,
-                        args.limit,
-                        "CAMERA PAUSED",
-                        None,
-                        last_records[line_number],
+                    # Keep the last result for JSON/UI state, but do not draw its
+                    # ROI, level, or status overlays while recognition is paused.
+                    # The preview must contain only the pause prompt.
+                    record = dict(last_records[line_number] or {})
+                    record.update(
+                        {
+                            "tube_index": tube_index + 1,
+                            "roi": list(roi),
+                            "recognition_paused": True,
+                            "action_state": "CAMERA PAUSED",
+                            "action_error": None,
+                        }
                     )
                     record["panel_detected"] = None
                     current_records.append(record)
@@ -309,6 +322,13 @@ def main() -> None:
                 current_records.append(record)
                 last_records[line_number] = record
 
+                # “等待开始”和手动暂停期间只保留实时画面，不累计低液位时长，
+                # 也不创建机械臂任务。按下“开始”后，当前选中层才会重新开始计时。
+                if runtime_gui is not None and runtime_gui.scheduling_paused:
+                    low_started[line_number] = None
+                    triggered_while_low[line_number] = False
+                    continue
+
                 # 只有可靠检测到液面且高度达到 limit，才算安全状态。
                 # LOW 与 NO LEVEL 都计入未达到 limit 的持续时间。
                 if fill_ratio is not None and fill_ratio >= args.limit:
@@ -322,8 +342,8 @@ def main() -> None:
                             triggered_while_low[line_number] = True
                             low_started[line_number] = None
                             print(
-                                "T%d 持续 %.1f 秒未检测到液面达到 limit，已加入 line_%d 动作队列。"
-                                % (tube_index + 1, args.duration, tube_index + 1),
+                                "T%d 持续 %.1f 秒未检测到液面达到 limit，已加入 line_%d → line_%d 动作队列。"
+                                % (tube_index + 1, args.duration, tube_index + 11, tube_index + 1),
                                 flush=True,
                             )
 
@@ -345,13 +365,19 @@ def main() -> None:
                 writer.write(result)
             if runtime_gui is not None:
                 states = ", ".join(
-                    "T%d %s" % (index + 1, record.get("action_state", "IDLE"))
-                    for index, record in enumerate(current_records)
+                    "T%d %s" % (line_number, record.get("action_state", "IDLE"))
+                    for line_number, record in zip(line_numbers, current_records)
                 )
                 task = "New tasks paused" if runtime_gui.scheduling_paused else states
                 tube_task_info = {}
                 for line_number in line_numbers:
-                    action_state, _action_error, current_reagent, last_reagent = worker.task_info(line_number - 1)
+                    # Each displayed tube is processed as a pair: line_11~20
+                    # moves its tube with the left arm, then line_1~10 adds
+                    # reagent with the right arm.  Keep the same card animated
+                    # for either half of that pair.
+                    right_state, _right_error, current_reagent, last_reagent = worker.task_info(line_number - 1)
+                    left_state, _left_error, _left_reagent, _left_completed = worker.task_info(line_number + 9)
+                    action_state = left_state if left_state != IDLE else right_state
                     next_reagent = current_reagent or worker.next_task_detail(line_number - 1)
                     tube_task_info[line_number] = (action_state, next_reagent, last_reagent)
                 runtime_gui.update_runtime(result, task, frame, tube_task_info)

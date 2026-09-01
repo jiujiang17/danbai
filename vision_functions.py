@@ -410,6 +410,7 @@ def find_central_backlight_panel(frame: np.ndarray) -> Optional[Rect]:
         # sustained contrast against its immediate surroundings.
         if rectangularity < 0.22:
             continue
+
         margin = max(8, min(width, height) // 8)
         outer_x = max(0, x - margin)
         outer_y = max(0, y - margin)
@@ -584,7 +585,7 @@ def load_virtual_line_functions() -> tuple[Callable[[], None], ...]:
 
 
 class LineActionWorker:
-    """Single worker that prioritizes left-arm work and schedules paired tasks."""
+    """Single worker that runs a paired left-arm then right-arm task."""
 
     # 功能：初始化串行动作队列并启动后台工作线程。
     # 参数：actions 按已选试管编号顺序保存 line_1 到 line_20 的前 N 个函数。
@@ -592,17 +593,13 @@ class LineActionWorker:
     def __init__(
         self,
         actions: tuple[Callable[[], None], ...],
-        left_trigger_count: int = 1,
         start_paused: bool = False,
         pause_callback: Optional[Callable[[bool], None]] = None,
         task_detail_provider: Optional[Callable[[int], Optional[str]]] = None,
     ) -> None:
         if len(actions) != 20:
             raise ValueError("actions must contain line_1 through line_20")
-        if left_trigger_count <= 0:
-            raise ValueError("left_trigger_count must be positive")
         self._actions = actions
-        self._left_trigger_count = left_trigger_count
         self._queue: queue.PriorityQueue[tuple[int, int, Optional[int]]] = queue.PriorityQueue()
         self._lock = threading.Lock()
         self._states = [IDLE] * 20
@@ -610,7 +607,6 @@ class LineActionWorker:
         self._task_details: list[Optional[str]] = [None] * 20
         self._last_completed_details: list[Optional[str]] = [None] * 20
         self._task_detail_provider = task_detail_provider
-        self._right_completed = [0] * 10
         self._sequence = 0
         self._running_line: Optional[int] = None
         self._execution_allowed = threading.Event()
@@ -646,14 +642,14 @@ class LineActionWorker:
     # 参数：tube_index 是 0~3 的内部试管索引。
     # 返回：成功入队返回 True；该管已排队或执行中时返回 False。
     def enqueue(self, tube_index: int) -> bool:
-        """Queue a right-arm line by its zero-based tube index."""
-        return self._enqueue_line(tube_index + 1)
+        """Queue the paired left-arm then right-arm task for a tube index."""
+        return self.enqueue_line(tube_index + 1)
 
     def enqueue_line(self, line_number: int) -> bool:
-        """Queue a specific one-based right-arm line number."""
+        """Queue the left-arm action paired with a one-based right-arm line."""
         if not 1 <= line_number <= 10:
             raise ValueError("line_number must be between 1 and 10")
-        return self._enqueue_line(line_number)
+        return self._enqueue_line(line_number + 10)
 
     def _enqueue_line(self, line_number: int) -> bool:
         if not 1 <= line_number <= 20:
@@ -668,8 +664,9 @@ class LineActionWorker:
             self._task_details[index] = detail
             sequence = self._sequence
             self._sequence += 1
-        # Smaller priority is dequeued first: left arm (11--20) precedes right arm.
-        priority = 0 if line_number > 10 else 1
+        # A completed left-arm action queues its paired right-arm action with
+        # higher priority, so each pair is always executed left then right.
+        priority = 1 if line_number > 10 else 0
         self._queue.put((priority, sequence, line_number))
         return True
 
@@ -750,15 +747,12 @@ class LineActionWorker:
                     self._running_line = None
                 print("line_%d 执行结束。" % line_number, flush=True)
 
-            if succeeded and line_number <= 10:
-                with self._lock:
-                    right_index = line_number - 1
-                    self._right_completed[right_index] += 1
-                    should_trigger_left = self._right_completed[right_index] % self._left_trigger_count == 0
-                if should_trigger_left and self._enqueue_line(line_number + 10):
+            if succeeded and line_number > 10:
+                right_line_number = line_number - 10
+                if self._enqueue_line(right_line_number):
                     print(
-                        "line_%d 已成功完成 %d 次，已加入高优先级 line_%d。"
-                        % (line_number, self._right_completed[right_index], line_number + 10),
+                        "line_%d 已成功完成，已加入对应 line_%d。"
+                        % (line_number, right_line_number),
                         flush=True,
                     )
 
