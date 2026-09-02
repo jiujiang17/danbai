@@ -160,6 +160,18 @@ def main() -> None:
     else:
         xiao_module, all_actions = load_xiao_line_functions()
 
+    def release_robot_arms() -> None:
+        """Release the robot connections exposed by the current xiao.py module."""
+        if xiao_module is None:
+            return
+        released: set[int] = set()
+        for attribute in ("arm_right", "arm_left", "arm"):
+            robot_arm = getattr(xiao_module, attribute, None)
+            if robot_arm is None or id(robot_arm) in released:
+                continue
+            released.add(id(robot_arm))
+            robot_arm.rm_delete_robot_arm()
+
     # The GUI controls the worker's dispatch gate.  For a real arm it also
     # closes xiao.py's per-command gate, so pausing during a multi-step task
     # prevents the next motion/Modbus instruction from being sent.
@@ -197,8 +209,7 @@ def main() -> None:
         )
         if not writer.isOpened():
             worker.close()
-            if xiao_module is not None:
-                xiao_module.arm.rm_delete_robot_arm()
+            release_robot_arms()
             capture.release()
             raise RuntimeError("无法创建录像文件：%s" % output)
 
@@ -207,10 +218,73 @@ def main() -> None:
     last_records: dict[int, Optional[dict[str, object]]] = {line_number: None for line_number in line_numbers}
     frame_index = 0
     camera_pause_started: Optional[float] = None
+    layer_entered_at = time.monotonic()
+    last_layer_task_at = layer_entered_at
+    layer_switch_pending = False
+    camera_layer_positioned = runtime_gui is None
+    # Keep a separate round-robin cursor for each camera layer.  Returning to
+    # the upper layer after T1 must continue from T2, not restart from T1.
+    next_task_cursors = {0: 0, 5: 0}
 
     try:
         while frame is not None:
             now = time.monotonic()
+            automatic_layer_control = (
+                runtime_gui is not None
+                and runtime_gui.scheduling_started
+                and not runtime_gui.scheduling_paused
+            )
+            if automatic_layer_control:
+                if not camera_layer_positioned:
+                    if xiao_module is not None:
+                        xiao_module.move_camera_to_tube_layer(active_layer_offset)
+                    camera_layer_positioned = True
+                    layer_entered_at = now
+                    last_layer_task_at = now
+                    print(
+                        "相机已进入 %s 照射位。"
+                        % ("上层 T1-T5" if active_layer_offset == 0 else "下层 T6-T10"),
+                        flush=True,
+                    )
+                # The 10-second timer is an idle timer, not a task-duration
+                # timer.  A long left/right pair must not immediately cause a
+                # layer change when it completes.
+                if worker.pair_active():
+                    last_layer_task_at = now
+                if now - layer_entered_at >= 60.0 or now - last_layer_task_at >= 10.0:
+                    layer_switch_pending = True
+                # Never move the camera in the middle of a left/right tube pair.
+                if layer_switch_pending and not worker.pair_active():
+                    next_layer_offset = 5 if active_layer_offset == 0 else 0
+                    next_line_numbers = [
+                        line_number
+                        for line_number in sorted(saved_rois)
+                        if next_layer_offset < line_number <= next_layer_offset + 5
+                    ]
+                    if next_line_numbers:
+                        if xiao_module is not None:
+                            xiao_module.move_camera_to_tube_layer(next_layer_offset)
+                        active_layer_offset = next_layer_offset
+                        runtime_gui.set_active_camera_layer(active_layer_offset)
+                        line_numbers = next_line_numbers
+                        rois = [
+                            clamp_roi(saved_rois[line_number], frame.shape)
+                            for line_number in line_numbers
+                        ]
+                        relative_rois = [saved_panel_rois[line_number] for line_number in line_numbers] if all(
+                            line_number in saved_panel_rois for line_number in line_numbers
+                        ) else None
+                        low_started = {line_number: None for line_number in line_numbers}
+                        triggered_while_low = {line_number: False for line_number in line_numbers}
+                        last_records = {line_number: None for line_number in line_numbers}
+                        layer_entered_at = now
+                        last_layer_task_at = now
+                        layer_switch_pending = False
+                        print(
+                            "相机已切换至 %s 照射位。"
+                            % ("上层 T1-T5" if active_layer_offset == 0 else "下层 T6-T10"),
+                            flush=True,
+                        )
             camera_paused = worker.camera_paused()
             if camera_paused:
                 if camera_pause_started is None:
@@ -263,6 +337,7 @@ def main() -> None:
                 )
 
             current_records: list[dict[str, object]] = []
+            task_candidates: list[int] = []
             for line_number, roi in zip(line_numbers, rois):
                 tube_index = line_number - 1
                 action_state, action_error = worker.state(tube_index)
@@ -329,6 +404,13 @@ def main() -> None:
                     triggered_while_low[line_number] = False
                     continue
 
+                # Once a layer is due to switch, finish the one active pair
+                # but do not create another task at this illumination position.
+                if layer_switch_pending:
+                    low_started[line_number] = None
+                    triggered_while_low[line_number] = False
+                    continue
+
                 # 只有可靠检测到液面且高度达到 limit，才算安全状态。
                 # LOW 与 NO LEVEL 都计入未达到 limit 的持续时间。
                 if fill_ratio is not None and fill_ratio >= args.limit:
@@ -338,14 +420,33 @@ def main() -> None:
                     if low_started[line_number] is None:
                         low_started[line_number] = now
                     elif now - low_started[line_number] >= args.duration:
-                        if worker.enqueue_line(line_number):
-                            triggered_while_low[line_number] = True
-                            low_started[line_number] = None
-                            print(
-                                "T%d 持续 %.1f 秒未检测到液面达到 limit，已加入 line_%d → line_%d 动作队列。"
-                                % (tube_index + 1, args.duration, tube_index + 11, tube_index + 1),
-                                flush=True,
-                            )
+                        task_candidates.append(line_number)
+
+            # Only one left/right tube pair is active at a time.  Choose the
+            # next eligible tube in round-robin order, rather than always
+            # taking the leftmost T1/T6 candidate after a pair completes.
+            if task_candidates and not worker.pair_active() and not layer_switch_pending:
+                candidate_set = set(task_candidates)
+                candidate_line = next(
+                    (
+                        line_numbers[(next_task_cursors[active_layer_offset] + offset) % len(line_numbers)]
+                        for offset in range(len(line_numbers))
+                        if line_numbers[(next_task_cursors[active_layer_offset] + offset) % len(line_numbers)] in candidate_set
+                    ),
+                    None,
+                )
+                if candidate_line is not None and worker.enqueue_line(candidate_line):
+                    triggered_while_low[candidate_line] = True
+                    low_started[candidate_line] = None
+                    last_layer_task_at = now
+                    next_task_cursors[active_layer_offset] = (
+                        line_numbers.index(candidate_line) + 1
+                    ) % len(line_numbers)
+                    print(
+                        "T%d 持续 %.1f 秒未检测到液面达到 limit，已加入 line_%d → line_%d 动作队列。"
+                        % (candidate_line, args.duration, candidate_line + 10, candidate_line),
+                        flush=True,
+                    )
 
             summary = {
                 "source": args.source,
@@ -388,7 +489,10 @@ def main() -> None:
                 if (
                     runtime_gui.tube_rois != saved_rois
                     or runtime_gui.tube_panel_rois != saved_panel_rois
-                    or selected_layer_offset != active_layer_offset
+                    or (
+                        not runtime_gui.scheduling_started
+                        and selected_layer_offset != active_layer_offset
+                    )
                 ):
                     saved_rois = dict(runtime_gui.tube_rois)
                     saved_panel_rois = dict(runtime_gui.tube_panel_rois)
@@ -432,8 +536,7 @@ def main() -> None:
             writer.release()
         cv2.destroyAllWindows()
         worker.close()
-        if xiao_module is not None:
-            xiao_module.arm.rm_delete_robot_arm()
+        release_robot_arms()
 
 
 if __name__ == "__main__":

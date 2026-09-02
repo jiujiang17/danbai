@@ -607,6 +607,10 @@ class LineActionWorker:
         self._task_details: list[Optional[str]] = [None] * 20
         self._last_completed_details: list[Optional[str]] = [None] * 20
         self._task_detail_provider = task_detail_provider
+        # A tube task is a left-arm line (11--20) followed by its matching
+        # right-arm line (1--10).  Keep exactly one such pair in flight so a
+        # layer switch never has to wait for a backlog of other tubes.
+        self._active_pair: Optional[int] = None
         self._sequence = 0
         self._running_line: Optional[int] = None
         self._execution_allowed = threading.Event()
@@ -649,7 +653,24 @@ class LineActionWorker:
         """Queue the left-arm action paired with a one-based right-arm line."""
         if not 1 <= line_number <= 10:
             raise ValueError("line_number must be between 1 and 10")
-        return self._enqueue_line(line_number + 10)
+        with self._lock:
+            if self._active_pair is not None:
+                return False
+            self._active_pair = line_number
+        queued = self._enqueue_line(line_number + 10)
+        if not queued:
+            self._finish_active_pair(line_number)
+        return queued
+
+    def pair_active(self) -> bool:
+        """Whether a left-arm/right-arm tube task is queued or executing."""
+        with self._lock:
+            return self._active_pair is not None
+
+    def _finish_active_pair(self, line_number: int) -> None:
+        with self._lock:
+            if self._active_pair == line_number:
+                self._active_pair = None
 
     def _enqueue_line(self, line_number: int) -> bool:
         if not 1 <= line_number <= 20:
@@ -755,6 +776,14 @@ class LineActionWorker:
                         % (line_number, right_line_number),
                         flush=True,
                     )
+                else:
+                    self._finish_active_pair(right_line_number)
+            elif line_number > 10:
+                self._finish_active_pair(line_number - 10)
+            else:
+                # Whether the right-arm step succeeds or fails, this paired
+                # tube task has finished and another tube may be considered.
+                self._finish_active_pair(line_number)
 
     # 功能：等待已开始的动作安全结束并停止后台线程。
     # 参数：无。

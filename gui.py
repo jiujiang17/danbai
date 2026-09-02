@@ -6,7 +6,7 @@ import sys
 import uuid
 import json
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 import cv2
 from PySide6.QtCore import QEvent, QRect, Qt, QTimer
@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QFrame, QLineEdit, QMainWindow, QMessageBox, QPushButton, QSplitter,
     QStackedWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
     QGridLayout, QSizePolicy, QInputDialog, QTreeWidget, QTreeWidgetItem, QHeaderView,
+    QDoubleSpinBox,
     QStyle, QStyledItemDelegate, QStyleOptionViewItem,
 )
 
@@ -236,11 +237,18 @@ class CoordinateNameDelegate(QStyledItemDelegate):
 class RoiCanvas(QWidget):
     """Image canvas for selecting up to ten rectangular tube ROIs."""
 
-    def __init__(self, image: QImage, maximum_selections: int = 10, label_offset: int = 0) -> None:
+    def __init__(
+        self,
+        image: QImage,
+        maximum_selections: int = 10,
+        label_offset: int = 0,
+        panel: Optional[tuple[int, int, int, int]] = None,
+    ) -> None:
         super().__init__()
         self.image = image
         self.maximum_selections = maximum_selections
         self.label_offset = label_offset
+        self.panel = panel
         self.setFixedSize(image.size())
         self.selected: list[tuple[int, int, int, int]] = []
         self.drag_start = None
@@ -289,6 +297,13 @@ class RoiCanvas(QWidget):
     def paintEvent(self, _event) -> None:
         painter = QPainter(self)
         painter.drawImage(0, 0, self.image)
+        if self.panel is not None:
+            x, y, width, height = self.panel
+            panel_pen = QPen(Qt.GlobalColor.cyan, 2)
+            panel_pen.setStyle(Qt.PenStyle.DashLine)
+            painter.setPen(panel_pen)
+            painter.drawRect(x, y, width, height)
+            painter.drawText(x + 4, y + 18, "背光板")
         for index, (x, y, width, height) in enumerate(self.selected):
             painter.setPen(QPen(ROI_COLORS[index % len(ROI_COLORS)], 2))
             painter.drawRect(x, y, width, height)
@@ -308,6 +323,7 @@ class TubeRoiSelector(QDialog):
         maximum_selections: int = 10,
         label_offset: int = 0,
         layer_label: str = "试管",
+        panel: Optional[tuple[int, int, int, int]] = None,
     ) -> None:
         super().__init__()
         self.setWindowTitle(f"选择{layer_label}区域")
@@ -316,7 +332,12 @@ class TubeRoiSelector(QDialog):
         if self.scale < 1.0:
             frame = cv2.resize(frame, (round(width * self.scale), round(height * self.scale)))
         self.maximum_selections = maximum_selections
-        self.canvas = RoiCanvas(_qimage_from_bgr(frame), maximum_selections, label_offset)
+        scaled_panel = (
+            tuple(round(value * self.scale) for value in panel)
+            if panel is not None
+            else None
+        )
+        self.canvas = RoiCanvas(_qimage_from_bgr(frame), maximum_selections, label_offset, scaled_panel)
         layout = QVBoxLayout(self)
         layout.addWidget(QLabel("拖动鼠标框选试管，点击“确认当前框”保存；最多选择 10 个试管。"))
         layout.addWidget(self.canvas)
@@ -353,10 +374,11 @@ def select_tube_rois_in_gui(
     label_offset: int = 0,
     origin: tuple[int, int] = (0, 0),
     layer_label: str = "试管",
+    panel: Optional[tuple[int, int, int, int]] = None,
 ) -> list[tuple[int, int, int, int]]:
     _application()
     selector = TubeRoiSelector(
-        frame, maximum_width, maximum_height, maximum_selections, label_offset, layer_label
+        frame, maximum_width, maximum_height, maximum_selections, label_offset, layer_label, panel
     )
     if selector.exec() != QDialog.DialogCode.Accepted:
         raise RuntimeError("未确认任何试管区域，已取消启动。")
@@ -484,6 +506,7 @@ class RuntimeGui(QMainWindow):
         self.scheduling_paused = True
         self.scheduling_started = False
         self._robot_pause_handler = None
+        self._camera_exposure_handler: Optional[Callable[[str, Optional[float]], tuple[float, float]]] = None
         self.camera_image: Optional[QImage] = None
         self.latest_frame = None
         self.latest_layer_frames = {0: None, 5: None}
@@ -783,6 +806,35 @@ class RuntimeGui(QMainWindow):
         note.setObjectName("muted")
         layout.addWidget(note)
 
+        exposure_panel = QFrame()
+        exposure_panel.setObjectName("card")
+        exposure_layout = QHBoxLayout(exposure_panel)
+        exposure_layout.setContentsMargins(14, 10, 14, 10)
+        exposure_layout.addWidget(QLabel("相机曝光"))
+        self.exposure_mode_selector = QComboBox()
+        self.exposure_mode_selector.addItem("自动曝光", "auto")
+        self.exposure_mode_selector.addItem("手动曝光", "manual")
+        self.exposure_mode_selector.currentIndexChanged.connect(self._update_exposure_control_state)
+        exposure_layout.addWidget(self.exposure_mode_selector)
+        exposure_layout.addWidget(QLabel("曝光值"))
+        self.exposure_value_input = QDoubleSpinBox()
+        # DirectShow cameras commonly use negative exposure stops. Keep the
+        # range broad because UVC drivers do not share one fixed scale.
+        self.exposure_value_input.setRange(-20.0, 20.0)
+        self.exposure_value_input.setDecimals(1)
+        self.exposure_value_input.setSingleStep(0.1)
+        self.exposure_value_input.setValue(-6.0)
+        self.exposure_value_input.setToolTip("手动曝光值；数值范围由相机驱动决定。")
+        exposure_layout.addWidget(self.exposure_value_input)
+        self.apply_exposure_button = QPushButton("应用曝光")
+        self.apply_exposure_button.clicked.connect(self._apply_camera_exposure)
+        exposure_layout.addWidget(self.apply_exposure_button)
+        self.exposure_status = QLabel("等待相机连接")
+        self.exposure_status.setObjectName("muted")
+        exposure_layout.addWidget(self.exposure_status, 1)
+        layout.addWidget(exposure_panel)
+        self._update_exposure_control_state()
+
         splitter = QSplitter(Qt.Orientation.Horizontal)
         records_panel = QFrame()
         records_panel.setMinimumWidth(460)
@@ -891,7 +943,11 @@ class RuntimeGui(QMainWindow):
     def _active_roi_panel_rois(self) -> dict[int, tuple[float, float, float, float]]:
         return self._panel_rois_for_record(self._active_roi_record())
 
-    def _save_roi_records(self, update_screenshot_layer: Optional[int] = None) -> None:
+    def _save_roi_records(
+        self,
+        update_screenshot_layer: Optional[int] = None,
+        panel: Optional[tuple[int, int, int, int]] = None,
+    ) -> None:
         record = self._selected_roi_record()
         if record is not None:
             record["tubes"] = [
@@ -917,6 +973,10 @@ class RuntimeGui(QMainWindow):
                             continue
                         cv2.rectangle(screenshot, (x, y), (x + width, y + height), (0, 255, 0), 2)
                         cv2.putText(screenshot, f"T{index}", (x + 4, y + 20), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0), 2)
+                    if panel is not None:
+                        x, y, width, height = panel
+                        cv2.rectangle(screenshot, (x, y), (x + width, y + height), (255, 255, 0), 2)
+                        cv2.putText(screenshot, "PANEL", (x + 4, y + 20), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 0), 2)
                     filename = f"tube_roi_{record['id']}_{layer_name}.png"
                     TUBE_ROI_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
                     cv2.imwrite(str(TUBE_ROI_CONFIG_PATH.parent / filename), screenshot)
@@ -1003,6 +1063,10 @@ class RuntimeGui(QMainWindow):
         if selection_frame is None:
             QMessageBox.warning(self, "没有该层画面", "请先在工作信息中选择该层，并等待该层的实时相机画面。")
             return
+        panel = find_central_backlight_panel(selection_frame)
+        if panel is None:
+            QMessageBox.warning(self, "未识别到背光板", "请调整画面，确认背光板完整可见后再进行框选。")
+            return
         origin = (0, 0)
         try:
             selected = select_tube_rois_in_gui(
@@ -1013,15 +1077,12 @@ class RuntimeGui(QMainWindow):
                 label_offset=offset,
                 origin=origin,
                 layer_label="下层试管" if offset == 5 else "上层试管",
+                panel=panel,
             )
         except RuntimeError as error:
             QMessageBox.information(self, "框选未保存", str(error))
             return
         if not selected:
-            return
-        panel = find_central_backlight_panel(selection_frame)
-        if panel is None:
-            QMessageBox.warning(self, "未识别到背光板", "请调整画面，确认背光板完整可见后再保存框选。")
             return
         selected.sort(key=lambda roi: roi[0])
         for index in range(offset + 1, offset + 6):
@@ -1030,7 +1091,7 @@ class RuntimeGui(QMainWindow):
         for index, roi in enumerate(selected, start=offset + 1):
             self.editing_tube_rois[index] = roi
             self.editing_tube_panel_rois[index] = roi_to_panel_coordinates(roi, panel)
-        self._save_roi_records(update_screenshot_layer=offset)
+        self._save_roi_records(update_screenshot_layer=offset, panel=panel)
         self._refresh_roi_page()
 
     def _delete_roi_layer(self, offset: int) -> None:
@@ -1468,6 +1529,9 @@ class RuntimeGui(QMainWindow):
         self.scheduling_paused = not self.scheduling_paused
         if not self.scheduling_paused:
             self.scheduling_started = True
+            # The selected layer becomes the automatic scheduler's initial
+            # camera position.  It is updated programmatically after that.
+            self.current_layer_selector.setEnabled(False)
         if self._robot_pause_handler is not None:
             self._robot_pause_handler(self.scheduling_paused)
         self._refresh_run_control()
@@ -1475,6 +1539,58 @@ class RuntimeGui(QMainWindow):
     def set_robot_pause_handler(self, handler) -> None:
         """Attach the main-process robot pause/resume callback to the UI."""
         self._robot_pause_handler = handler
+
+    def set_active_camera_layer(self, layer_offset: int) -> None:
+        """Show the automatic scheduler's active camera layer in the UI."""
+        if layer_offset not in (0, 5):
+            raise ValueError("layer_offset must be 0 or 5")
+        self.current_layer_selector.blockSignals(True)
+        self.current_layer_selector.setCurrentIndex(layer_offset // 5)
+        self.current_layer_selector.blockSignals(False)
+        self._update_current_layer_status(layer_offset // 5)
+
+    def set_camera_exposure_handler(
+        self, handler: Callable[[str, Optional[float]], tuple[float, float]]
+    ) -> None:
+        """Attach the active camera's exposure setter to the ROI page."""
+        self._camera_exposure_handler = handler
+        self._refresh_camera_exposure()
+
+    def _update_exposure_control_state(self) -> None:
+        manual = self.exposure_mode_selector.currentData() == "manual"
+        self.exposure_value_input.setEnabled(manual)
+
+    def _refresh_camera_exposure(self) -> None:
+        if self._camera_exposure_handler is None:
+            return
+        auto_exposure, exposure = self._camera_exposure_handler("keep", None)
+        self.exposure_value_input.blockSignals(True)
+        self.exposure_value_input.setValue(exposure)
+        self.exposure_value_input.blockSignals(False)
+        self.exposure_mode_selector.setCurrentIndex(0 if auto_exposure >= 0.5 else 1)
+        self.exposure_status.setText(f"当前值：{exposure:g}")
+
+    def _apply_camera_exposure(self) -> None:
+        if self._camera_exposure_handler is None:
+            self.exposure_status.setText("相机尚未连接")
+            return
+        mode = str(self.exposure_mode_selector.currentData())
+        requested_exposure = self.exposure_value_input.value() if mode == "manual" else None
+        auto_exposure, exposure = self._camera_exposure_handler(mode, requested_exposure)
+        self.exposure_value_input.blockSignals(True)
+        self.exposure_value_input.setValue(exposure)
+        self.exposure_value_input.blockSignals(False)
+        if mode == "manual" and requested_exposure is not None:
+            if abs(exposure - requested_exposure) <= 0.11:
+                self.exposure_status.setText(
+                    f"已应用：曝光 {exposure:g}（自动曝光返回值 {auto_exposure:g}）"
+                )
+            else:
+                self.exposure_status.setText(
+                    f"驱动未接受曝光值：请求 {requested_exposure:g}，返回 {exposure:g}"
+                )
+        else:
+            self.exposure_status.setText(f"已切换自动曝光（驱动返回值 {auto_exposure:g}）")
 
     def _refresh_run_control(self) -> None:
         if self.scheduling_paused:
