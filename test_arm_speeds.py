@@ -6,6 +6,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
+import arm_speed_settings as settings
 
 
 SOURCE = Path(__file__).with_name("xiao.py").read_text(encoding="utf-8")
@@ -26,31 +27,27 @@ def load_functions(names, namespace):
 
 class ArmSpeedTests(unittest.TestCase):
     def test_env_loading_and_validation(self):
-        namespace = {"os": os}
-        load_functions({"load_env_file", "_load_arm_speed"}, namespace)
-        read = namespace["_load_arm_speed"]
-        with patch.dict(os.environ, {}, clear=True):
-            self.assertEqual(read("LEFT_ARM_L_SPEED", 20), 20)
-            with tempfile.TemporaryDirectory() as directory:
-                path = Path(directory) / ".env"
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / ".env"
+            with patch.object(settings, "ENV_PATH", path), patch.dict(os.environ, {"LEFT_ARM_L_SPEED": "99"}):
+                self.assertEqual(settings.read_arm_speeds()["LEFT_ARM_L_SPEED"], 20)
                 path.write_text("LEFT_ARM_L_SPEED=37\nRIGHT_ARM_J_SPEED=48\n", encoding="utf-8")
-                namespace["load_env_file"](str(path))
-            self.assertEqual(read("LEFT_ARM_L_SPEED", 20), 37)
-            self.assertEqual(read("RIGHT_ARM_J_SPEED", 20), 48)
-            for value in ("0", "101", "-1", "20.5", "abc", ""):
-                os.environ["LEFT_ARM_L_SPEED"] = value
-                with self.subTest(value=value), self.assertRaisesRegex(ValueError, "LEFT_ARM_L_SPEED"):
-                    read("LEFT_ARM_L_SPEED", 20)
-            for value in ("1", "100"):
-                os.environ["LEFT_ARM_L_SPEED"] = value
-                self.assertEqual(read("LEFT_ARM_L_SPEED", 20), int(value))
+                self.assertEqual(settings.read_arm_speeds()["LEFT_ARM_L_SPEED"], 37)
+                self.assertEqual(settings.read_arm_speeds()["RIGHT_ARM_J_SPEED"], 48)
+                for value in ("0", "101", "-1", "20.5", "abc", ""):
+                    path.write_text(f"LEFT_ARM_L_SPEED={value}\n", encoding="utf-8")
+                    with self.subTest(value=value), self.assertRaisesRegex(ValueError, "LEFT_ARM_L_SPEED"):
+                        settings.read_arm_speeds()
+                for value in ("1", "100"):
+                    path.write_text(f"LEFT_ARM_L_SPEED={value}\n", encoding="utf-8")
+                    self.assertEqual(settings.read_arm_speeds()["LEFT_ARM_L_SPEED"], int(value))
 
     def test_every_motion_receives_its_arm_and_motion_speed(self):
         speeds = {"LEFT_ARM_L_SPEED": 11, "LEFT_ARM_J_SPEED": 12,
                   "RIGHT_ARM_L_SPEED": 13, "RIGHT_ARM_J_SPEED": 14}
         for name, (number, side, count) in ROUTINES.items():
             with self.subTest(routine=name):
-                namespace = dict(speeds)
+                namespace = {"read_arm_speeds": settings.read_arm_speeds}
                 namespace.update(arm_left=Mock(), arm_right=Mock(), logger=Mock(), time=Mock(),
                                  refresh_applied_ui_coordinates=Mock(), send_modbus_rtu_data=Mock(),
                                  gun_command=Mock(), lijitong_base_coordinate=[0] * 6)
@@ -65,15 +62,32 @@ class ArmSpeedTests(unittest.TestCase):
                                "board_to_real_tubejia_left", "board_to_real_tubejia_right"):
                     namespace[helper] = Mock(return_value=[0] * 6)
                 load_functions({name}, namespace)
-                with patch("builtins.print"):
-                    namespace[name](number)
-                calls = namespace[f"arm_{side}"].method_calls
-                self.assertEqual(len(calls), count)
-                for method, args, kwargs in calls:
-                    self.assertIn(method, ("rm_movej", "rm_movel"))
-                    self.assertEqual(args[1], speeds[f"{side.upper()}_ARM_{method[-1].upper()}_SPEED"])
-                    self.assertEqual(args[2:], (0, 0, 1))
-                namespace["arm_right" if side == "left" else "arm_left"].assert_not_called()
+                new_speeds = {key: value + 20 for key, value in speeds.items()}
+                arm = namespace[f"arm_{side}"]
+                with tempfile.TemporaryDirectory() as directory, patch("builtins.print"):
+                    with patch.object(settings, "ENV_PATH", Path(directory) / ".env"):
+                        settings.save_arm_speeds(speeds)
+                        changed = False
+
+                        def save_during_motion(*args):
+                            nonlocal changed
+                            if not changed:
+                                settings.save_arm_speeds(new_speeds)
+                                changed = True
+                            return 0
+
+                        arm.rm_movej.side_effect = save_during_motion
+                        arm.rm_movel.side_effect = save_during_motion
+                        for expected in (speeds, new_speeds):
+                            arm.reset_mock()
+                            namespace[name](number)
+                            calls = arm.method_calls
+                            self.assertEqual(len(calls), count)
+                            for method, args, kwargs in calls:
+                                self.assertIn(method, ("rm_movej", "rm_movel"))
+                                self.assertEqual(args[1], expected[f"{side.upper()}_ARM_{method[-1].upper()}_SPEED"])
+                                self.assertEqual(args[2:], (0, 0, 1))
+                self.assertEqual(namespace["arm_right" if side == "left" else "arm_left"].method_calls, [])
 
 
 if __name__ == "__main__":

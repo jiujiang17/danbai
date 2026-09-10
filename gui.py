@@ -1217,7 +1217,7 @@ class RuntimeGui(QMainWindow):
         speed_layout.addWidget(self.save_arm_speeds_button, 2, 0)
         self.arm_speed_status = QLabel(
             f"读取速度配置失败，当前显示默认值：{speed_error}" if speed_error else
-            "保存后重启程序生效；适用于左、右臂的四条线路。"
+            "保存后从下一条线路生效；正在执行的线路保持本次速度。"
         )
         self.arm_speed_status.setWordWrap(True)
         speed_layout.addWidget(self.arm_speed_status, 2, 1, 1, 3)
@@ -1236,8 +1236,8 @@ class RuntimeGui(QMainWindow):
         except (OSError, ValueError) as error:
             QMessageBox.warning(self, "保存失败", f"无法保存机械臂速度：\n{error}")
             return
-        self.arm_speed_status.setText("机械臂速度已保存，重启程序后生效。")
-        self._show_toast("机械臂速度已保存，重启程序后生效")
+        self.arm_speed_status.setText("机械臂速度已保存，从下一条线路生效，无需重启。")
+        self._show_toast("机械臂速度已保存，从下一条线路生效")
 
     def _build_coordinate_page(self) -> QWidget:
         page = QWidget()

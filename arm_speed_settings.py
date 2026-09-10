@@ -22,7 +22,10 @@ def read_arm_speeds():
         key, separator, value = line.partition("=")
         key = key.strip()
         if separator and key in values:
-            speed = int(value.strip())
+            try:
+                speed = int(value.strip())
+            except ValueError as error:
+                raise ValueError(f"{key} 必须是 1～100 的整数") from error
             if not 1 <= speed <= 100:
                 raise ValueError(f"{key} 必须是 1～100 的整数")
             values[key] = speed

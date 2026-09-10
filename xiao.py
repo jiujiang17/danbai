@@ -6,6 +6,7 @@ import serial
 import threading
 import time
 from pathlib import Path
+from arm_speed_settings import read_arm_speeds
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.DEBUG)
@@ -144,23 +145,9 @@ def load_env_file(path: str = ".env") -> None:
             os.environ.setdefault(key.strip(), value.strip())
 
 
-def _load_arm_speed(name: str, default: int) -> int:
-    """Read an SDK speed percentage and reject invalid values before connecting."""
-    try:
-        speed = int(os.getenv(name, str(default)))
-    except ValueError as error:
-        raise ValueError(f"{name} 必须是 1～100 的整数") from error
-    if not 1 <= speed <= 100:
-        raise ValueError(f"{name} 必须是 1～100 的整数")
-    return speed
-
-
 load_env_file(str(Path(__file__).resolve().with_name(".env")))
-# 四条线路共用的运动速度百分比；修改 .env 后重启程序生效。
-LEFT_ARM_L_SPEED = _load_arm_speed("LEFT_ARM_L_SPEED", 20)
-LEFT_ARM_J_SPEED = _load_arm_speed("LEFT_ARM_J_SPEED", 20)
-RIGHT_ARM_L_SPEED = _load_arm_speed("RIGHT_ARM_L_SPEED", 30)
-RIGHT_ARM_J_SPEED = _load_arm_speed("RIGHT_ARM_J_SPEED", 20)
+# 连接设备前验证速度配置；各线路开始时再读取一份独立快照。
+read_arm_speeds()
 RIGHT_ARM_HOST = os.getenv("RIGHT_ARM_HOST", "192.168.1.19")
 RIGHT_ARM_PORT = int(os.getenv("RIGHT_ARM_PORT", "8080"))
 LEFT_ARM_HOST = os.getenv("LEFT_ARM_HOST", "192.168.1.18")
@@ -499,6 +486,9 @@ def next_tubepan_position(line_number: int) -> tuple[int, int]:
 
 def _run_right_line_1_5(line_number: int) -> None:
     """执行指定的右臂线路。"""
+    speeds = read_arm_speeds()
+    RIGHT_ARM_L_SPEED = speeds["RIGHT_ARM_L_SPEED"]
+    RIGHT_ARM_J_SPEED = speeds["RIGHT_ARM_J_SPEED"]
     refresh_applied_ui_coordinates()
     send_modbus_rtu_data(data_hex=gun_command["电机复位"])
     logger.info(arm_right.rm_movej([67.946,11.432,-102.089,19.168,-55.321,90.293],RIGHT_ARM_J_SPEED,0,0,1))
@@ -546,6 +536,9 @@ def line_5():
     _run_right_line_1_5(5)
 def _run_right_line_6_10(line_number: int) -> None:
     """执行指定的右臂线路。"""
+    speeds = read_arm_speeds()
+    RIGHT_ARM_L_SPEED = speeds["RIGHT_ARM_L_SPEED"]
+    RIGHT_ARM_J_SPEED = speeds["RIGHT_ARM_J_SPEED"]
     refresh_applied_ui_coordinates()
     send_modbus_rtu_data(data_hex=gun_command["电机复位"])
     logger.info(arm_right.rm_movej([67.946,11.432,-102.089,19.168,-55.321,90.293],RIGHT_ARM_J_SPEED,0,0,1))
@@ -592,6 +585,9 @@ def line_10():
     _run_right_line_6_10(10)
 def _run_left_line_1_5(line_number: int) -> None:
     """夹取试管并放入 line_11~line_15 对应的试管盘列。"""
+    speeds = read_arm_speeds()
+    LEFT_ARM_L_SPEED = speeds["LEFT_ARM_L_SPEED"]
+    LEFT_ARM_J_SPEED = speeds["LEFT_ARM_J_SPEED"]
     logger.info(f"到达摄像位{arm_left.rm_movel( [0.052897,-0.382336,0.000153,1.528,1.439,-0.049], LEFT_ARM_L_SPEED, 0, 0, 1)}" )
     refresh_applied_ui_coordinates()
     tubepan_column, tubepan_row = next_tubepan_position(line_number)
@@ -659,6 +655,9 @@ def line_15():
     _run_left_line_1_5(15)  
 def _run_left_line_6_10(line_number: int) -> None:
     """夹取试管并放入 line_16~line_20 对应的试管盘列。"""
+    speeds = read_arm_speeds()
+    LEFT_ARM_L_SPEED = speeds["LEFT_ARM_L_SPEED"]
+    LEFT_ARM_J_SPEED = speeds["LEFT_ARM_J_SPEED"]
     logger.info(f"到达摄像位{arm_left.rm_movel([0.045399,-0.35408,-0.27014,1.918,1.457,0.374], LEFT_ARM_L_SPEED, 0, 0, 1)}" )
     refresh_applied_ui_coordinates()
     tubepan_column, tubepan_row = next_tubepan_position(line_number)

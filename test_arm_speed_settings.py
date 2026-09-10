@@ -56,6 +56,7 @@ class SpeedSettingsTests(unittest.TestCase):
                                     self.assertEqual(entry.value(), 41 + index)
                             if iteration == 0:
                                 window.save_arm_speeds_button.click()
+                                self.assertIn("无需重启", window.arm_speed_status.text())
                                 self.assertTrue(settings.ENV_PATH.exists())
                                 self.assertEqual(settings.read_arm_speeds(),
                                                  {key: 41 + i for i, key in enumerate(settings.ARM_SPEED_DEFAULTS)})
