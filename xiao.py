@@ -144,7 +144,23 @@ def load_env_file(path: str = ".env") -> None:
             os.environ.setdefault(key.strip(), value.strip())
 
 
-load_env_file()
+def _load_arm_speed(name: str, default: int) -> int:
+    """Read an SDK speed percentage and reject invalid values before connecting."""
+    try:
+        speed = int(os.getenv(name, str(default)))
+    except ValueError as error:
+        raise ValueError(f"{name} 必须是 1～100 的整数") from error
+    if not 1 <= speed <= 100:
+        raise ValueError(f"{name} 必须是 1～100 的整数")
+    return speed
+
+
+load_env_file(str(Path(__file__).resolve().with_name(".env")))
+# 四条线路共用的运动速度百分比；修改 .env 后重启程序生效。
+LEFT_ARM_L_SPEED = _load_arm_speed("LEFT_ARM_L_SPEED", 20)
+LEFT_ARM_J_SPEED = _load_arm_speed("LEFT_ARM_J_SPEED", 20)
+RIGHT_ARM_L_SPEED = _load_arm_speed("RIGHT_ARM_L_SPEED", 30)
+RIGHT_ARM_J_SPEED = _load_arm_speed("RIGHT_ARM_J_SPEED", 20)
 RIGHT_ARM_HOST = os.getenv("RIGHT_ARM_HOST", "192.168.1.19")
 RIGHT_ARM_PORT = int(os.getenv("RIGHT_ARM_PORT", "8080"))
 LEFT_ARM_HOST = os.getenv("LEFT_ARM_HOST", "192.168.1.18")
@@ -485,38 +501,38 @@ def _run_right_line_1_5(line_number: int) -> None:
     """执行指定的右臂线路。"""
     refresh_applied_ui_coordinates()
     send_modbus_rtu_data(data_hex=gun_command["电机复位"])
-    logger.info(arm_right.rm_movej([67.946,11.432,-102.089,19.168,-55.321,90.293],20,0,0,1))
+    logger.info(arm_right.rm_movej([67.946,11.432,-102.089,19.168,-55.321,90.293],RIGHT_ARM_J_SPEED,0,0,1))
     qiangtou_board_x, qiangtou_board_y = next_qiangtou_position()
     target_pose = board_to_real_qingtou(qiangtou_board_x, qiangtou_board_y, "middle")
-    logger.info(arm_right.rm_movel(target_pose,60,0,0,1))
+    logger.info(arm_right.rm_movel(target_pose,RIGHT_ARM_L_SPEED,0,0,1))
     target_pose = board_to_real_qingtou(qiangtou_board_x, qiangtou_board_y, "bottom")
-    logger.info(arm_right.rm_movel(target_pose,60,0,0,1))
+    logger.info(arm_right.rm_movel(target_pose,RIGHT_ARM_L_SPEED,0,0,1))
     target_pose = board_to_real_qingtou(qiangtou_board_x, qiangtou_board_y, "top")
-    logger.info(arm_right.rm_movel(target_pose,60,0,0,1))   
-    logger.info(arm_right.rm_movej([95.658,6.539,-99.615,22.372,-57.823,94.277],30,0,0,1)) #过渡
-    logger.info(arm_right.rm_movej([126.103,-19.533,-107.048,-9.853,-31.507,154.345],30,0,0,1))#瓶口上方
+    logger.info(arm_right.rm_movel(target_pose,RIGHT_ARM_L_SPEED,0,0,1))   
+    logger.info(arm_right.rm_movej([95.658,6.539,-99.615,22.372,-57.823,94.277],RIGHT_ARM_J_SPEED,0,0,1)) #过渡
+    logger.info(arm_right.rm_movej([126.103,-19.533,-107.048,-9.853,-31.507,154.345],RIGHT_ARM_J_SPEED,0,0,1))#瓶口上方
     send_modbus_rtu_data(data_hex=gun_command["首次吸液"])
     bottle_board_x, bottle_board_y = next_bottle_position(line_number)
-    logger.info(arm_right.rm_movel(board_to_real_bottle(bottle_board_x, bottle_board_y,"top"),60,0,0,1))
-    logger.info(arm_right.rm_movel(board_to_real_bottle(bottle_board_x, bottle_board_y,"bottom"),60,0,0,1))
+    logger.info(arm_right.rm_movel(board_to_real_bottle(bottle_board_x, bottle_board_y,"top"),RIGHT_ARM_L_SPEED,0,0,1))
+    logger.info(arm_right.rm_movel(board_to_real_bottle(bottle_board_x, bottle_board_y,"bottom"),RIGHT_ARM_L_SPEED,0,0,1))
     for _ in range(3):
         send_modbus_rtu_data(data_hex=gun_command["二次吸液1ml"])
         time.sleep(1.5)  # 等待本次吸液完成
-    logger.info(arm_right.rm_movel(board_to_real_bottle(bottle_board_x, bottle_board_y,"top"),60,0,0,1))
+    logger.info(arm_right.rm_movel(board_to_real_bottle(bottle_board_x, bottle_board_y,"top"),RIGHT_ARM_L_SPEED,0,0,1))
     send_modbus_rtu_data(data_hex=gun_command["二次吸液1ml"])
-    logger.info(arm_right.rm_movej([126.103,-19.533,-107.048,-9.853,-31.507,154.345],30,0,0,1))
-    logger.info(arm_right.rm_movej([118.63,-19.441,-132.183,-36.886,-0.657,142.539],30,0,0,1))  
-    logger.info(arm_right.rm_movej([80.663,-61.96,-131.187,-51.065,61.404,124.961],30,0,0,1)) #tubeji_right一层前面
-    logger.info(arm_right.rm_movel([0.057387,0.283218,0.357271,0.304,0.884,2.794],30,0,0,1))  #tubeji_right二层前面
-    logger.info(arm_right.rm_movel(board_to_real_tubejia_right(line_number),60,0,0,1))
+    logger.info(arm_right.rm_movej([126.103,-19.533,-107.048,-9.853,-31.507,154.345],RIGHT_ARM_J_SPEED,0,0,1))
+    logger.info(arm_right.rm_movej([118.63,-19.441,-132.183,-36.886,-0.657,142.539],RIGHT_ARM_J_SPEED,0,0,1))  
+    logger.info(arm_right.rm_movej([80.663,-61.96,-131.187,-51.065,61.404,124.961],RIGHT_ARM_J_SPEED,0,0,1)) #tubeji_right一层前面
+    logger.info(arm_right.rm_movel([0.057387,0.283218,0.357271,0.304,0.884,2.794],RIGHT_ARM_L_SPEED,0,0,1))  #tubeji_right二层前面
+    logger.info(arm_right.rm_movel(board_to_real_tubejia_right(line_number),RIGHT_ARM_L_SPEED,0,0,1))
     send_modbus_rtu_data(data_hex=gun_command["吐尽液体"])
     time.sleep(1)
-    logger.info(arm_right.rm_movel([0.16691,0.367901,0.352317,0.303,0.883,2.793],60,0,0,1)) #过渡
-    logger.info(arm_right.rm_movej([91.516,-23.486,-64.197,4.089,-56.631,115.356],30,0,0,1)) #垃圾桶上方
-    logger.info(arm_right.rm_movel(lijitong_base_coordinate,30,0,0,1)) #垃圾桶上方
+    logger.info(arm_right.rm_movel([0.16691,0.367901,0.352317,0.303,0.883,2.793],RIGHT_ARM_L_SPEED,0,0,1)) #过渡
+    logger.info(arm_right.rm_movej([91.516,-23.486,-64.197,4.089,-56.631,115.356],RIGHT_ARM_J_SPEED,0,0,1)) #垃圾桶上方
+    logger.info(arm_right.rm_movel(lijitong_base_coordinate,RIGHT_ARM_L_SPEED,0,0,1)) #垃圾桶上方
     send_modbus_rtu_data(data_hex=gun_command["退枪头"]) 
     time.sleep(1.5)
-    logger.info(arm_right.rm_movej([67.946,11.432,-102.089,19.168,-55.321,90.293],30,0,0,1)) #过渡
+    logger.info(arm_right.rm_movej([67.946,11.432,-102.089,19.168,-55.321,90.293],RIGHT_ARM_J_SPEED,0,0,1)) #过渡
     # 实现右臂线路的逻辑
 def line_1():
     _run_right_line_1_5(1)
@@ -532,37 +548,37 @@ def _run_right_line_6_10(line_number: int) -> None:
     """执行指定的右臂线路。"""
     refresh_applied_ui_coordinates()
     send_modbus_rtu_data(data_hex=gun_command["电机复位"])
-    logger.info(arm_right.rm_movej([67.946,11.432,-102.089,19.168,-55.321,90.293],20,0,0,1))
+    logger.info(arm_right.rm_movej([67.946,11.432,-102.089,19.168,-55.321,90.293],RIGHT_ARM_J_SPEED,0,0,1))
     qiangtou_board_x, qiangtou_board_y = next_qiangtou_position()
     target_pose = board_to_real_qingtou(qiangtou_board_x, qiangtou_board_y, "middle")
-    logger.info(arm_right.rm_movel(target_pose,60,0,0,1))
+    logger.info(arm_right.rm_movel(target_pose,RIGHT_ARM_L_SPEED,0,0,1))
     target_pose = board_to_real_qingtou(qiangtou_board_x, qiangtou_board_y, "bottom")
-    logger.info(arm_right.rm_movel(target_pose,60,0,0,1))
+    logger.info(arm_right.rm_movel(target_pose,RIGHT_ARM_L_SPEED,0,0,1))
     target_pose = board_to_real_qingtou(qiangtou_board_x, qiangtou_board_y, "top")
-    logger.info(arm_right.rm_movel(target_pose,60,0,0,1))   
-    logger.info(arm_right.rm_movej([95.658,6.539,-99.615,22.372,-57.823,94.277],30,0,0,1)) #过渡
-    logger.info(arm_right.rm_movej([126.103,-19.533,-107.048,-9.853,-31.507,154.345],30,0,0,1))#瓶口上方
+    logger.info(arm_right.rm_movel(target_pose,RIGHT_ARM_L_SPEED,0,0,1))   
+    logger.info(arm_right.rm_movej([95.658,6.539,-99.615,22.372,-57.823,94.277],RIGHT_ARM_J_SPEED,0,0,1)) #过渡
+    logger.info(arm_right.rm_movej([126.103,-19.533,-107.048,-9.853,-31.507,154.345],RIGHT_ARM_J_SPEED,0,0,1))#瓶口上方
     send_modbus_rtu_data(data_hex=gun_command["首次吸液"])
     bottle_board_x, bottle_board_y = next_bottle_position(line_number)
-    logger.info(arm_right.rm_movel(board_to_real_bottle(bottle_board_x, bottle_board_y,"top"),60,0,0,1))
-    logger.info(arm_right.rm_movel(board_to_real_bottle(bottle_board_x, bottle_board_y,"bottom"),60,0,0,1))
+    logger.info(arm_right.rm_movel(board_to_real_bottle(bottle_board_x, bottle_board_y,"top"),RIGHT_ARM_L_SPEED,0,0,1))
+    logger.info(arm_right.rm_movel(board_to_real_bottle(bottle_board_x, bottle_board_y,"bottom"),RIGHT_ARM_L_SPEED,0,0,1))
     for _ in range(3):
         send_modbus_rtu_data(data_hex=gun_command["二次吸液1ml"])
         time.sleep(1.5)  # 等待本次吸液完成
-    logger.info(arm_right.rm_movel(board_to_real_bottle(bottle_board_x, bottle_board_y,"top"),60,0,0,1))
+    logger.info(arm_right.rm_movel(board_to_real_bottle(bottle_board_x, bottle_board_y,"top"),RIGHT_ARM_L_SPEED,0,0,1))
     send_modbus_rtu_data(data_hex=gun_command["二次吸液1ml"])
-    logger.info(arm_right.rm_movej([126.103,-19.533,-107.048,-9.853,-31.507,154.345],30,0,0,1))
-    logger.info(arm_right.rm_movej([118.63,-19.441,-132.183,-36.886,-0.657,142.539],30,0,0,1))  
-    logger.info(arm_right.rm_movej([80.663,-61.96,-131.187,-51.065,61.404,124.961],30,0,0,1)) #tubeji_right一层前面
-    logger.info(arm_right.rm_movel(board_to_real_tubejia_right(line_number),60,0,0,1))
+    logger.info(arm_right.rm_movej([126.103,-19.533,-107.048,-9.853,-31.507,154.345],RIGHT_ARM_J_SPEED,0,0,1))
+    logger.info(arm_right.rm_movej([118.63,-19.441,-132.183,-36.886,-0.657,142.539],RIGHT_ARM_J_SPEED,0,0,1))  
+    logger.info(arm_right.rm_movej([80.663,-61.96,-131.187,-51.065,61.404,124.961],RIGHT_ARM_J_SPEED,0,0,1)) #tubeji_right一层前面
+    logger.info(arm_right.rm_movel(board_to_real_tubejia_right(line_number),RIGHT_ARM_L_SPEED,0,0,1))
     send_modbus_rtu_data(data_hex=gun_command["吐尽液体"])
     time.sleep(1)
-    logger.info(arm_right.rm_movel([0.203009,0.319274,0.053163,-0.205,0.912,2.615],60,0,0,1)) #过渡
-    logger.info(arm_right.rm_movej([102.194,-28.593,-54.911,-4.472,-61.629,130.532],30,0,0,1)) #垃圾桶上方
-    logger.info(arm_right.rm_movel(lijitong_base_coordinate,30,0,0,1)) #垃圾桶上方
+    logger.info(arm_right.rm_movel([0.203009,0.319274,0.053163,-0.205,0.912,2.615],RIGHT_ARM_L_SPEED,0,0,1)) #过渡
+    logger.info(arm_right.rm_movej([102.194,-28.593,-54.911,-4.472,-61.629,130.532],RIGHT_ARM_J_SPEED,0,0,1)) #垃圾桶上方
+    logger.info(arm_right.rm_movel(lijitong_base_coordinate,RIGHT_ARM_L_SPEED,0,0,1)) #垃圾桶上方
     send_modbus_rtu_data(data_hex=gun_command["退枪头"]) 
     time.sleep(1.5)
-    logger.info(arm_right.rm_movej([67.946,11.432,-102.089,19.168,-55.321,90.293],30,0,0,1)) #过渡
+    logger.info(arm_right.rm_movej([67.946,11.432,-102.089,19.168,-55.321,90.293],RIGHT_ARM_J_SPEED,0,0,1)) #过渡
     # 实现右臂线路的逻辑
 def line_6():
     _run_right_line_6_10(6)
@@ -576,61 +592,61 @@ def line_10():
     _run_right_line_6_10(10)
 def _run_left_line_1_5(line_number: int) -> None:
     """夹取试管并放入 line_11~line_15 对应的试管盘列。"""
-    logger.info(f"到达摄像位{arm_left.rm_movel( [0.052897,-0.382336,0.000153,1.528,1.439,-0.049], 20, 0, 0, 1)}" )
+    logger.info(f"到达摄像位{arm_left.rm_movel( [0.052897,-0.382336,0.000153,1.528,1.439,-0.049], LEFT_ARM_L_SPEED, 0, 0, 1)}" )
     refresh_applied_ui_coordinates()
     tubepan_column, tubepan_row = next_tubepan_position(line_number)
     tubejia_position = line_number - 10
     send_modbus_rtu_data(data_hex=gun_command["夹爪初始化"])
-    logger.info(arm_left.rm_movel(board_to_real_tubejia_left(tubejia_position,"front"), 40, 0, 0, 1))
-    logger.info(arm_left.rm_movel(board_to_real_tubejia_left(tubejia_position,"inner_up"), 40, 0, 0, 1))
-    logger.info(arm_left.rm_movel(board_to_real_tubejia_left(tubejia_position,"inner"), 40, 0, 0, 1))
+    logger.info(arm_left.rm_movel(board_to_real_tubejia_left(tubejia_position,"front"), LEFT_ARM_L_SPEED, 0, 0, 1))
+    logger.info(arm_left.rm_movel(board_to_real_tubejia_left(tubejia_position,"inner_up"), LEFT_ARM_L_SPEED, 0, 0, 1))
+    logger.info(arm_left.rm_movel(board_to_real_tubejia_left(tubejia_position,"inner"), LEFT_ARM_L_SPEED, 0, 0, 1))
     send_modbus_rtu_data(data_hex=gun_command["夹取"])
     time.sleep(1)
-    logger.info(arm_left.rm_movel(board_to_real_tubejia_left(tubejia_position,"inner_up"), 40, 0, 0, 1))
-    logger.info(arm_left.rm_movel(board_to_real_tubejia_left(tubejia_position,"front"), 40, 0, 0, 1))
-    logger.info(arm_left.rm_movel([0.041575,-0.361304,0.08175,2.204,1.532,0.661], 40, 0, 0, 1))#过渡
-    logger.info(arm_left.rm_movel([0.143427,-0.295551,-0.296106+0.05,-2.006,1.535,2.754], 40, 0, 0, 1))
-    logger.info(arm_left.rm_movel([0.154335,-0.121335,-0.238573+0.04,-3.042,1.505,1.734], 40, 0, 0, 1))
-    logger.info(arm_left.rm_movej([22.093,-51.043,-105.334,107.462,89.247,-115.136], 40, 0, 0, 1))
-    logger.info(arm_left.rm_movej([24.621,-21.742,-120.282,105.227,109.166,-126.772], 40, 0, 0, 1))#front
+    logger.info(arm_left.rm_movel(board_to_real_tubejia_left(tubejia_position,"inner_up"), LEFT_ARM_L_SPEED, 0, 0, 1))
+    logger.info(arm_left.rm_movel(board_to_real_tubejia_left(tubejia_position,"front"), LEFT_ARM_L_SPEED, 0, 0, 1))
+    logger.info(arm_left.rm_movel([0.041575,-0.361304,0.08175,2.204,1.532,0.661], LEFT_ARM_L_SPEED, 0, 0, 1))#过渡
+    logger.info(arm_left.rm_movel([0.143427,-0.295551,-0.296106+0.05,-2.006,1.535,2.754], LEFT_ARM_L_SPEED, 0, 0, 1))
+    logger.info(arm_left.rm_movel([0.154335,-0.121335,-0.238573+0.04,-3.042,1.505,1.734], LEFT_ARM_L_SPEED, 0, 0, 1))
+    logger.info(arm_left.rm_movej([22.093,-51.043,-105.334,107.462,89.247,-115.136], LEFT_ARM_J_SPEED, 0, 0, 1))
+    logger.info(arm_left.rm_movej([24.621,-21.742,-120.282,105.227,109.166,-126.772], LEFT_ARM_J_SPEED, 0, 0, 1))#front
     logger.info(arm_left.rm_movel([board_to_real_tubepan(tubepan_column, 0, "top", 2)[0], board_to_real_tubepan(tubepan_column, 0, "top", 2)[1]+0.03, 
-                                   board_to_real_tubepan(tubepan_column, 0, "top", 2)[2], board_to_real_tubepan(tubepan_column, 0, "top", 2)[3], board_to_real_tubepan(tubepan_column, 0, "top", 2)[4], board_to_real_tubepan(tubepan_column, 0, "top", 2)[5]], 40, 0, 0, 1))
-    logger.info(arm_left.rm_movel(board_to_real_tubepan(tubepan_column, tubepan_row, "top", 2), 40, 0, 0, 1))
-    logger.info(arm_left.rm_movel(board_to_real_tubepan(tubepan_column, tubepan_row, "bottom", 2), 40, 0, 0, 1))
+                                   board_to_real_tubepan(tubepan_column, 0, "top", 2)[2], board_to_real_tubepan(tubepan_column, 0, "top", 2)[3], board_to_real_tubepan(tubepan_column, 0, "top", 2)[4], board_to_real_tubepan(tubepan_column, 0, "top", 2)[5]], LEFT_ARM_L_SPEED, 0, 0, 1))
+    logger.info(arm_left.rm_movel(board_to_real_tubepan(tubepan_column, tubepan_row, "top", 2), LEFT_ARM_L_SPEED, 0, 0, 1))
+    logger.info(arm_left.rm_movel(board_to_real_tubepan(tubepan_column, tubepan_row, "bottom", 2), LEFT_ARM_L_SPEED, 0, 0, 1))
     send_modbus_rtu_data(data_hex=gun_command["松开"])
     time.sleep(1)
-    logger.info(arm_left.rm_movel(board_to_real_tubepan(tubepan_column, tubepan_row, "top", 2), 40, 0, 0, 1))
+    logger.info(arm_left.rm_movel(board_to_real_tubepan(tubepan_column, tubepan_row, "top", 2), LEFT_ARM_L_SPEED, 0, 0, 1))
     logger.info(arm_left.rm_movel([board_to_real_tubepan(tubepan_column, 0, "top", 2)[0], board_to_real_tubepan(tubepan_column, 0, "top", 2)[1]+0.03, 
-                                       board_to_real_tubepan(tubepan_column, 0, "top", 2)[2], board_to_real_tubepan(tubepan_column, 0, "top", 2)[3], board_to_real_tubepan(tubepan_column, 0, "top", 2)[4], board_to_real_tubepan(tubepan_column, 0, "top", 2)[5]], 40, 0, 0, 1))
-    logger.info(arm_left.rm_movej([24.621,-21.742,-120.282,105.227,109.166,-126.772], 40, 0, 0, 1))#front
-    logger.info(arm_left.rm_movej([1.027,32.735,-131.745,89.353,6.828,-88.864], 40, 0, 0, 1))#竖直过渡
-    logger.info(arm_left.rm_movej([-34.6,-6.785,-121.143,69.384,-114.174,-40.068], 40, 0, 0, 1))#front2
+                                       board_to_real_tubepan(tubepan_column, 0, "top", 2)[2], board_to_real_tubepan(tubepan_column, 0, "top", 2)[3], board_to_real_tubepan(tubepan_column, 0, "top", 2)[4], board_to_real_tubepan(tubepan_column, 0, "top", 2)[5]], LEFT_ARM_L_SPEED, 0, 0, 1))
+    logger.info(arm_left.rm_movej([24.621,-21.742,-120.282,105.227,109.166,-126.772], LEFT_ARM_J_SPEED, 0, 0, 1))#front
+    logger.info(arm_left.rm_movej([1.027,32.735,-131.745,89.353,6.828,-88.864], LEFT_ARM_J_SPEED, 0, 0, 1))#竖直过渡
+    logger.info(arm_left.rm_movej([-34.6,-6.785,-121.143,69.384,-114.174,-40.068], LEFT_ARM_J_SPEED, 0, 0, 1))#front2
     logger.info(arm_left.rm_movel([board_to_real_tubepan(tubepan_column,0, "top", 4)[0], board_to_real_tubepan(tubepan_column,0, "top", 4)[1]-0.03,
-                                    board_to_real_tubepan(tubepan_column,0, "top", 4)[2],board_to_real_tubepan(tubepan_column,0, "top", 4)[3],board_to_real_tubepan(tubepan_column,0, "top", 4)[4],board_to_real_tubepan(tubepan_column,0, "top", 4)[5]],  40, 0, 0, 1))
-    logger.info(arm_left.rm_movel(board_to_real_tubepan(tubepan_column,6- tubepan_row, "top", 4), 40, 0, 0, 1))
-    logger.info(arm_left.rm_movel(board_to_real_tubepan(tubepan_column,6- tubepan_row, "bottom", 4), 40, 0, 0, 1))
+                                    board_to_real_tubepan(tubepan_column,0, "top", 4)[2],board_to_real_tubepan(tubepan_column,0, "top", 4)[3],board_to_real_tubepan(tubepan_column,0, "top", 4)[4],board_to_real_tubepan(tubepan_column,0, "top", 4)[5]],  LEFT_ARM_L_SPEED, 0, 0, 1))
+    logger.info(arm_left.rm_movel(board_to_real_tubepan(tubepan_column,6- tubepan_row, "top", 4), LEFT_ARM_L_SPEED, 0, 0, 1))
+    logger.info(arm_left.rm_movel(board_to_real_tubepan(tubepan_column,6- tubepan_row, "bottom", 4), LEFT_ARM_L_SPEED, 0, 0, 1))
     send_modbus_rtu_data(data_hex=gun_command["夹取"])
     time.sleep(1)
-    logger.info(arm_left.rm_movel(board_to_real_tubepan(tubepan_column,6- tubepan_row, "top", 4), 40, 0, 0, 1))
-    logger.info(arm_left.rm_movel(board_to_real_tubepan(tubepan_column,0, "top", 4), 40, 0, 0, 1))
+    logger.info(arm_left.rm_movel(board_to_real_tubepan(tubepan_column,6- tubepan_row, "top", 4), LEFT_ARM_L_SPEED, 0, 0, 1))
+    logger.info(arm_left.rm_movel(board_to_real_tubepan(tubepan_column,0, "top", 4), LEFT_ARM_L_SPEED, 0, 0, 1))
     logger.info(arm_left.rm_movel([board_to_real_tubepan(tubepan_column,0, "top", 4)[0], board_to_real_tubepan(tubepan_column,0, "top", 4)[1]-0.03,
-                                        board_to_real_tubepan(tubepan_column,0, "top", 4)[2],board_to_real_tubepan(tubepan_column,0, "top", 4)[3],board_to_real_tubepan(tubepan_column,0, "top", 4)[4],board_to_real_tubepan(tubepan_column,0, "top", 4)[5]],  40, 0, 0, 1))
-    logger.info(arm_left.rm_movej([-34.6,-6.785,-121.143,69.384,-114.174,-40.068], 40, 0, 0, 1))#front2
-    logger.info(arm_left.rm_movej([1.027,32.735,-131.745,89.353,6.828,-88.864], 40, 0, 0, 1))#竖直过渡
-    logger.info(arm_left.rm_movej([24.621,-21.742,-120.282,105.227,109.166,-126.772], 40, 0, 0, 1))#front
-    logger.info(arm_left.rm_movej([22.093,-51.043,-105.334,107.462,89.247,-115.136], 40, 0, 0, 1))
-    logger.info(arm_left.rm_movel([0.154335,-0.121335,-0.238573,-3.042,1.505,1.734], 40, 0, 0, 1))    
-    logger.info(arm_left.rm_movej([-95.791,-85.058,-102.036,-5.45,96.48,-84.07], 20, 0, 0, 1))
-    logger.info(arm_left.rm_movel([0.059938,-0.37466,0.077475,0.674,1.546,-0.884], 40, 0, 0, 1))
-    logger.info(arm_left.rm_movel(board_to_real_tubejia_left(tubejia_position,"front"), 40, 0, 0, 1))
-    logger.info(arm_left.rm_movel(board_to_real_tubejia_left(tubejia_position,"inner_up"), 40, 0, 0, 1))
-    logger.info(arm_left.rm_movel(board_to_real_tubejia_left(tubejia_position,"inner"), 40, 0, 0, 1))
+                                        board_to_real_tubepan(tubepan_column,0, "top", 4)[2],board_to_real_tubepan(tubepan_column,0, "top", 4)[3],board_to_real_tubepan(tubepan_column,0, "top", 4)[4],board_to_real_tubepan(tubepan_column,0, "top", 4)[5]],  LEFT_ARM_L_SPEED, 0, 0, 1))
+    logger.info(arm_left.rm_movej([-34.6,-6.785,-121.143,69.384,-114.174,-40.068], LEFT_ARM_J_SPEED, 0, 0, 1))#front2
+    logger.info(arm_left.rm_movej([1.027,32.735,-131.745,89.353,6.828,-88.864], LEFT_ARM_J_SPEED, 0, 0, 1))#竖直过渡
+    logger.info(arm_left.rm_movej([24.621,-21.742,-120.282,105.227,109.166,-126.772], LEFT_ARM_J_SPEED, 0, 0, 1))#front
+    logger.info(arm_left.rm_movej([22.093,-51.043,-105.334,107.462,89.247,-115.136], LEFT_ARM_J_SPEED, 0, 0, 1))
+    logger.info(arm_left.rm_movel([0.154335,-0.121335,-0.238573,-3.042,1.505,1.734], LEFT_ARM_L_SPEED, 0, 0, 1))    
+    logger.info(arm_left.rm_movej([-95.791,-85.058,-102.036,-5.45,96.48,-84.07], LEFT_ARM_J_SPEED, 0, 0, 1))
+    logger.info(arm_left.rm_movel([0.059938,-0.37466,0.077475,0.674,1.546,-0.884], LEFT_ARM_L_SPEED, 0, 0, 1))
+    logger.info(arm_left.rm_movel(board_to_real_tubejia_left(tubejia_position,"front"), LEFT_ARM_L_SPEED, 0, 0, 1))
+    logger.info(arm_left.rm_movel(board_to_real_tubejia_left(tubejia_position,"inner_up"), LEFT_ARM_L_SPEED, 0, 0, 1))
+    logger.info(arm_left.rm_movel(board_to_real_tubejia_left(tubejia_position,"inner"), LEFT_ARM_L_SPEED, 0, 0, 1))
     send_modbus_rtu_data(data_hex=gun_command["松开"])
     time.sleep(1)    
-    logger.info(arm_left.rm_movel(board_to_real_tubejia_left(tubejia_position,"inner_up"), 40, 0, 0, 1))
-    logger.info(arm_left.rm_movel(board_to_real_tubejia_left(tubejia_position,"front"), 40, 0, 0, 1))
-    logger.info(arm_left.rm_movel([0.059938,-0.37466,0.077475,0.674,1.546,-0.884], 40, 0, 0, 1))
-    logger.info(arm_left.rm_movel([0.052897,-0.392336,-0.016153,1.528,1.439,-0.049], 20, 0, 0, 1))
+    logger.info(arm_left.rm_movel(board_to_real_tubejia_left(tubejia_position,"inner_up"), LEFT_ARM_L_SPEED, 0, 0, 1))
+    logger.info(arm_left.rm_movel(board_to_real_tubejia_left(tubejia_position,"front"), LEFT_ARM_L_SPEED, 0, 0, 1))
+    logger.info(arm_left.rm_movel([0.059938,-0.37466,0.077475,0.674,1.546,-0.884], LEFT_ARM_L_SPEED, 0, 0, 1))
+    logger.info(arm_left.rm_movel([0.052897,-0.392336,-0.016153,1.528,1.439,-0.049], LEFT_ARM_L_SPEED, 0, 0, 1))
 def line_11():
     _run_left_line_1_5(11)
 def line_12():
@@ -643,60 +659,60 @@ def line_15():
     _run_left_line_1_5(15)  
 def _run_left_line_6_10(line_number: int) -> None:
     """夹取试管并放入 line_16~line_20 对应的试管盘列。"""
-    logger.info(f"到达摄像位{arm_left.rm_movel([0.045399,-0.35408,-0.27014,1.918,1.457,0.374], 20, 0, 0, 1)}" )
+    logger.info(f"到达摄像位{arm_left.rm_movel([0.045399,-0.35408,-0.27014,1.918,1.457,0.374], LEFT_ARM_L_SPEED, 0, 0, 1)}" )
     refresh_applied_ui_coordinates()
     tubepan_column, tubepan_row = next_tubepan_position(line_number)
     tubejia_position = line_number - 10
     send_modbus_rtu_data(data_hex=gun_command["夹爪初始化"])
-    print(arm_left.rm_movel(board_to_real_tubejia_left(tubejia_position,"front"), 20, 0, 0, 1))
-    print(arm_left.rm_movel(board_to_real_tubejia_left(tubejia_position,"inner_up"), 20, 0, 0, 1))
-    print(arm_left.rm_movel(board_to_real_tubejia_left(tubejia_position,"inner"), 20, 0, 0, 1))
+    print(arm_left.rm_movel(board_to_real_tubejia_left(tubejia_position,"front"), LEFT_ARM_L_SPEED, 0, 0, 1))
+    print(arm_left.rm_movel(board_to_real_tubejia_left(tubejia_position,"inner_up"), LEFT_ARM_L_SPEED, 0, 0, 1))
+    print(arm_left.rm_movel(board_to_real_tubejia_left(tubejia_position,"inner"), LEFT_ARM_L_SPEED, 0, 0, 1))
     send_modbus_rtu_data(data_hex=gun_command["夹取"])
     time.sleep(1)
-    print(arm_left.rm_movel(board_to_real_tubejia_left(tubejia_position,"inner_up"), 20, 0, 0, 1))
-    print(arm_left.rm_movel(board_to_real_tubejia_left(tubejia_position,"front"), 20, 0, 0, 1))
-    print(arm_left.rm_movel(board_to_real_tubejia_left(6,"front"), 20, 0, 0, 1))
-    logger.info(f"到达试管盘区域入口{arm_left.rm_movej([18.988,-62.038,-117.375,107.236,90.135,-89.457], 20, 0, 0, 1)}")
-    logger.info(f"到达试管盘入口{arm_left.rm_movej([43.838,18.212,-94.177,81.176,123.857,-195.841], 20, 0, 0, 1)}" )
+    print(arm_left.rm_movel(board_to_real_tubejia_left(tubejia_position,"inner_up"), LEFT_ARM_L_SPEED, 0, 0, 1))
+    print(arm_left.rm_movel(board_to_real_tubejia_left(tubejia_position,"front"), LEFT_ARM_L_SPEED, 0, 0, 1))
+    print(arm_left.rm_movel(board_to_real_tubejia_left(6,"front"), LEFT_ARM_L_SPEED, 0, 0, 1))
+    logger.info(f"到达试管盘区域入口{arm_left.rm_movej([18.988,-62.038,-117.375,107.236,90.135,-89.457], LEFT_ARM_J_SPEED, 0, 0, 1)}")
+    logger.info(f"到达试管盘入口{arm_left.rm_movej([43.838,18.212,-94.177,81.176,123.857,-195.841], LEFT_ARM_J_SPEED, 0, 0, 1)}" )
     logger.info(f"{arm_left.rm_movel([board_to_real_tubepan(tubepan_column, 0, "top", 1)[0], board_to_real_tubepan(tubepan_column, 0, "top", 1)[1]+0.032,
-                                       board_to_real_tubepan(tubepan_column, 0, "top", 1)[2],3.052,1.43,1.489], 20, 0, 0, 1)}" )
-    logger.info(f"到达试管盘第一排{arm_left.rm_movel(board_to_real_tubepan(tubepan_column, 0, "top", 1), 20, 0, 0, 1)}" )
-    logger.info(f"到达试管放置位入口{arm_left.rm_movel(board_to_real_tubepan(tubepan_column, tubepan_row, "top", 1), 20, 0, 0, 1)}")
-    logger.info(f"放入试管{arm_left.rm_movel(board_to_real_tubepan(tubepan_column, tubepan_row, "bottom", 1), 20, 0, 0, 1)}")
+                                       board_to_real_tubepan(tubepan_column, 0, "top", 1)[2],3.052,1.43,1.489], LEFT_ARM_L_SPEED, 0, 0, 1)}" )
+    logger.info(f"到达试管盘第一排{arm_left.rm_movel(board_to_real_tubepan(tubepan_column, 0, "top", 1), LEFT_ARM_L_SPEED, 0, 0, 1)}" )
+    logger.info(f"到达试管放置位入口{arm_left.rm_movel(board_to_real_tubepan(tubepan_column, tubepan_row, "top", 1), LEFT_ARM_L_SPEED, 0, 0, 1)}")
+    logger.info(f"放入试管{arm_left.rm_movel(board_to_real_tubepan(tubepan_column, tubepan_row, "bottom", 1), LEFT_ARM_L_SPEED, 0, 0, 1)}")
     send_modbus_rtu_data(data_hex=gun_command["松开"])
     time.sleep(1)
-    logger.info(f"到达试管放置位出口{arm_left.rm_movel(board_to_real_tubepan(tubepan_column, tubepan_row, "top", 1), 20, 0, 0, 1)}")
-    logger.info(f"到达试管盘第一排出口{arm_left.rm_movel(board_to_real_tubepan(tubepan_column, 0, "top", 1), 20, 0, 0, 1)}" )
+    logger.info(f"到达试管放置位出口{arm_left.rm_movel(board_to_real_tubepan(tubepan_column, tubepan_row, "top", 1), LEFT_ARM_L_SPEED, 0, 0, 1)}")
+    logger.info(f"到达试管盘第一排出口{arm_left.rm_movel(board_to_real_tubepan(tubepan_column, 0, "top", 1), LEFT_ARM_L_SPEED, 0, 0, 1)}" )
     logger.info(f"{arm_left.rm_movel([board_to_real_tubepan(tubepan_column, 0, "top", 1)[0], board_to_real_tubepan(tubepan_column, 0, "top", 1)[1]+0.032,
-                                           board_to_real_tubepan(tubepan_column, 0, "top", 1)[2],3.052,1.43,1.489], 20, 0, 0, 1)}" )
-    logger.info(f"到达试管盘出口{arm_left.rm_movej([43.838,18.212,-94.177,81.176,123.857,-195.841], 20, 0, 0, 1)}" )
-    logger.info(f"到达竖直过渡位{arm_left.rm_movej([99.24,-8.625,10.078,77.791,112.972,-186.484], 20, 0, 0, 1)}" )
-    logger.info(f"到达取试管入口{arm_left.rm_movej([-69.113,23.429,-100.645,103.495,-118.852,21.402], 20, 0, 0, 1)}" )
+                                           board_to_real_tubepan(tubepan_column, 0, "top", 1)[2],3.052,1.43,1.489], LEFT_ARM_L_SPEED, 0, 0, 1)}" )
+    logger.info(f"到达试管盘出口{arm_left.rm_movej([43.838,18.212,-94.177,81.176,123.857,-195.841], LEFT_ARM_J_SPEED, 0, 0, 1)}" )
+    logger.info(f"到达竖直过渡位{arm_left.rm_movej([99.24,-8.625,10.078,77.791,112.972,-186.484], LEFT_ARM_J_SPEED, 0, 0, 1)}" )
+    logger.info(f"到达取试管入口{arm_left.rm_movej([-69.113,23.429,-100.645,103.495,-118.852,21.402], LEFT_ARM_J_SPEED, 0, 0, 1)}" )
     logger.info(f"{arm_left.rm_movel([board_to_real_tubepan(tubepan_column, 0, "top", 3)[0], board_to_real_tubepan(tubepan_column, 0, "top", 3)[1]-0.032,
-                                       board_to_real_tubepan(tubepan_column, 0, "top", 3)[2],-3.102,1.345,-1.554], 20, 0, 0, 1)}" )
-    logger.info(f"到达取试管区第一排{arm_left.rm_movel(board_to_real_tubepan(tubepan_column,0, "top", 3), 20, 0, 0, 1)}" )
-    logger.info(f"到达取试管位{arm_left.rm_movel(board_to_real_tubepan(tubepan_column,6- tubepan_row, "top", 3), 20, 0, 0, 1)}" )
-    logger.info(f"到达取试管位{arm_left.rm_movel(board_to_real_tubepan(tubepan_column,6- tubepan_row, "bottom", 3), 20, 0, 0, 1)}" )
+                                       board_to_real_tubepan(tubepan_column, 0, "top", 3)[2],-3.102,1.345,-1.554], LEFT_ARM_L_SPEED, 0, 0, 1)}" )
+    logger.info(f"到达取试管区第一排{arm_left.rm_movel(board_to_real_tubepan(tubepan_column,0, "top", 3), LEFT_ARM_L_SPEED, 0, 0, 1)}" )
+    logger.info(f"到达取试管位{arm_left.rm_movel(board_to_real_tubepan(tubepan_column,6- tubepan_row, "top", 3), LEFT_ARM_L_SPEED, 0, 0, 1)}" )
+    logger.info(f"到达取试管位{arm_left.rm_movel(board_to_real_tubepan(tubepan_column,6- tubepan_row, "bottom", 3), LEFT_ARM_L_SPEED, 0, 0, 1)}" )
     send_modbus_rtu_data(data_hex=gun_command["夹取"])
     time.sleep(1)
-    logger.info(f"到达取试管位{arm_left.rm_movel(board_to_real_tubepan(tubepan_column,6- tubepan_row, "top", 3), 20, 0, 0, 1)}" )
-    logger.info(f"到达取试管区出口第一排{arm_left.rm_movel(board_to_real_tubepan(tubepan_column,0, "top", 3), 20, 0, 0, 1)}" )
+    logger.info(f"到达取试管位{arm_left.rm_movel(board_to_real_tubepan(tubepan_column,6- tubepan_row, "top", 3), LEFT_ARM_L_SPEED, 0, 0, 1)}" )
+    logger.info(f"到达取试管区出口第一排{arm_left.rm_movel(board_to_real_tubepan(tubepan_column,0, "top", 3), LEFT_ARM_L_SPEED, 0, 0, 1)}" )
     logger.info(f"{arm_left.rm_movel([board_to_real_tubepan(tubepan_column, 0, "top", 3)[0], board_to_real_tubepan(tubepan_column, 0, "top", 3)[1]-0.032,
-                                           board_to_real_tubepan(tubepan_column, 0, "top", 3)[2],-3.102,1.345,-1.554], 20, 0, 0, 1)}" )
-    logger.info(f"到达取试管出口{arm_left.rm_movej([-69.113,23.429,-100.645,103.495,-118.852,21.402], 20, 0, 0, 1)}" )
-    logger.info(f"到达竖直过渡位{arm_left.rm_movej([99.24,-8.625,10.078,77.791,112.972,-186.484], 20, 0, 0, 1)}" )
-    logger.info(f"到达试管盘出口{arm_left.rm_movej([43.838,18.212,-94.177,81.176,123.857,-195.841], 20, 0, 0, 1)}" )
-    logger.info(f"到达试管盘区域出口{arm_left.rm_movej([18.988,-62.038,-117.375,107.236,90.135,-89.457], 20, 0, 0, 1)}")
-    logger.info(f"摄像过渡位{arm_left.rm_movej([-53.227,-64.068,-97.108,36.672,76.349,-99.407], 20, 0, 0, 1)}" )
-    logger.info(f"到达摄像位{arm_left.rm_movej([-35.411,-90.236,-70.996,53.438,80.271,-98.911], 20, 0, 0, 1)}" )      
-    print(arm_left.rm_movel(board_to_real_tubejia_left(tubejia_position,"front"), 20, 0, 0, 1))
-    print(arm_left.rm_movel(board_to_real_tubejia_left(tubejia_position,"inner_up"), 20, 0, 0, 1))
-    print(arm_left.rm_movel(board_to_real_tubejia_left(tubejia_position,"inner"), 20, 0, 0, 1))
+                                           board_to_real_tubepan(tubepan_column, 0, "top", 3)[2],-3.102,1.345,-1.554], LEFT_ARM_L_SPEED, 0, 0, 1)}" )
+    logger.info(f"到达取试管出口{arm_left.rm_movej([-69.113,23.429,-100.645,103.495,-118.852,21.402], LEFT_ARM_J_SPEED, 0, 0, 1)}" )
+    logger.info(f"到达竖直过渡位{arm_left.rm_movej([99.24,-8.625,10.078,77.791,112.972,-186.484], LEFT_ARM_J_SPEED, 0, 0, 1)}" )
+    logger.info(f"到达试管盘出口{arm_left.rm_movej([43.838,18.212,-94.177,81.176,123.857,-195.841], LEFT_ARM_J_SPEED, 0, 0, 1)}" )
+    logger.info(f"到达试管盘区域出口{arm_left.rm_movej([18.988,-62.038,-117.375,107.236,90.135,-89.457], LEFT_ARM_J_SPEED, 0, 0, 1)}")
+    logger.info(f"摄像过渡位{arm_left.rm_movej([-53.227,-64.068,-97.108,36.672,76.349,-99.407], LEFT_ARM_J_SPEED, 0, 0, 1)}" )
+    logger.info(f"到达摄像位{arm_left.rm_movej([-35.411,-90.236,-70.996,53.438,80.271,-98.911], LEFT_ARM_J_SPEED, 0, 0, 1)}" )      
+    print(arm_left.rm_movel(board_to_real_tubejia_left(tubejia_position,"front"), LEFT_ARM_L_SPEED, 0, 0, 1))
+    print(arm_left.rm_movel(board_to_real_tubejia_left(tubejia_position,"inner_up"), LEFT_ARM_L_SPEED, 0, 0, 1))
+    print(arm_left.rm_movel(board_to_real_tubejia_left(tubejia_position,"inner"), LEFT_ARM_L_SPEED, 0, 0, 1))
     send_modbus_rtu_data(data_hex=gun_command["松开"])
     time.sleep(1)    
-    print(arm_left.rm_movel(board_to_real_tubejia_left(tubejia_position,"inner_up"), 20, 0, 0, 1))
-    print(arm_left.rm_movel(board_to_real_tubejia_left(tubejia_position,"front"), 20, 0, 0, 1))
-    logger.info(f"到达摄像位{arm_left.rm_movej([-35.411,-90.236,-70.996,53.438,80.271,-98.911], 20, 0, 0, 1)}" )
+    print(arm_left.rm_movel(board_to_real_tubejia_left(tubejia_position,"inner_up"), LEFT_ARM_L_SPEED, 0, 0, 1))
+    print(arm_left.rm_movel(board_to_real_tubejia_left(tubejia_position,"front"), LEFT_ARM_L_SPEED, 0, 0, 1))
+    logger.info(f"到达摄像位{arm_left.rm_movej([-35.411,-90.236,-70.996,53.438,80.271,-98.911], LEFT_ARM_J_SPEED, 0, 0, 1)}" )
 def line_16():
     _run_left_line_6_10(16)
 def line_17():
