@@ -12,6 +12,7 @@ from typing import Callable, Optional
 
 import cv2
 from camera_picker import CameraPicker, CameraStream
+from arm_speed_settings import ARM_SPEED_DEFAULTS, read_arm_speeds, save_arm_speeds
 from PySide6.QtCore import QEvent, QRect, QRectF, QSize, Qt, QTimer, Signal, QVariantAnimation
 from PySide6.QtGui import QBrush, QColor, QCloseEvent, QConicalGradient, QDoubleValidator, QIcon, QImage, QIntValidator, QLinearGradient, QPainter, QPainterPath, QPalette, QPen, QPixmap
 from PySide6.QtWidgets import (
@@ -19,7 +20,7 @@ from PySide6.QtWidgets import (
     QFrame, QLineEdit, QMainWindow, QMessageBox, QPushButton, QSplitter,
     QListWidget, QListWidgetItem, QStackedWidget, QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget,
     QGridLayout, QSizePolicy, QInputDialog, QTreeWidget, QTreeWidgetItem, QHeaderView,
-    QDoubleSpinBox,
+    QDoubleSpinBox, QSpinBox,
     QStyle, QStyledItemDelegate, QStyleOptionViewItem,
 )
 
@@ -1185,10 +1186,58 @@ class RuntimeGui(QMainWindow):
         left_arm_delay_row.addWidget(QLabel("加入队列后到时才发送左臂动作"))
         left_arm_delay_row.addStretch()
         settings_layout.addLayout(left_arm_delay_row)
+
+        speed_group = QGroupBox("机械臂运动速度")
+        speed_layout = QGridLayout(speed_group)
+        speed_error = None
+        try:
+            speeds = read_arm_speeds()
+        except (OSError, ValueError) as error:
+            speeds = ARM_SPEED_DEFAULTS
+            speed_error = str(error)
+        self.arm_speed_inputs = {}
+        for index, (key, label) in enumerate((
+            ("LEFT_ARM_L_SPEED", "左臂 L 速度（直线）"),
+            ("LEFT_ARM_J_SPEED", "左臂 J 速度（关节）"),
+            ("RIGHT_ARM_L_SPEED", "右臂 L 速度（直线）"),
+            ("RIGHT_ARM_J_SPEED", "右臂 J 速度（关节）"),
+        )):
+            entry = QSpinBox()
+            entry.setRange(1, 100)
+            entry.setSuffix(" %")
+            entry.setValue(speeds[key])
+            entry.setMinimumWidth(110)
+            entry.setMinimumHeight(32)
+            self.arm_speed_inputs[key] = entry
+            row, column = divmod(index, 2)
+            speed_layout.addWidget(QLabel(label), row, column * 2)
+            speed_layout.addWidget(entry, row, column * 2 + 1)
+        self.save_arm_speeds_button = QPushButton("保存机械臂速度")
+        self.save_arm_speeds_button.clicked.connect(self._save_arm_speeds)
+        speed_layout.addWidget(self.save_arm_speeds_button, 2, 0)
+        self.arm_speed_status = QLabel(
+            f"读取速度配置失败，当前显示默认值：{speed_error}" if speed_error else
+            "保存后重启程序生效；适用于左、右臂的四条线路。"
+        )
+        self.arm_speed_status.setWordWrap(True)
+        speed_layout.addWidget(self.arm_speed_status, 2, 1, 1, 3)
+        settings_layout.addWidget(speed_group)
         settings_layout.addStretch()
         layout.addWidget(settings_card)
         layout.addStretch()
         return page
+
+    def _save_arm_speeds(self) -> None:
+        for entry in self.arm_speed_inputs.values():
+            entry.interpretText()
+        values = {key: entry.value() for key, entry in self.arm_speed_inputs.items()}
+        try:
+            save_arm_speeds(values)
+        except (OSError, ValueError) as error:
+            QMessageBox.warning(self, "保存失败", f"无法保存机械臂速度：\n{error}")
+            return
+        self.arm_speed_status.setText("机械臂速度已保存，重启程序后生效。")
+        self._show_toast("机械臂速度已保存，重启程序后生效")
 
     def _build_coordinate_page(self) -> QWidget:
         page = QWidget()
