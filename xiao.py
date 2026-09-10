@@ -43,6 +43,7 @@ UI_POINT_NAMES = (
     "试管盘3号",
     "试管盘4号",
 )
+RIGHT_ARM_UI_POINT_NAMES = frozenset(("枪头盘", "试剂瓶盘", "双层试管架（右臂）", "垃圾桶"))
 COORDINATE_FIELDS = ("x", "y", "z", "rx", "ry", "rz")
 
 
@@ -159,6 +160,61 @@ handle_left = _left_arm_controller.rm_create_robot_arm(LEFT_ARM_HOST, LEFT_ARM_P
 arm_right = _PausableRobotArm(_right_arm_controller)
 arm_left = _PausableRobotArm(_left_arm_controller)
 logger.info(handle_left.id)
+
+
+def move_camera_to_tube_layer(layer_offset: int) -> None:
+    """Move the camera-carrying left arm to an upper or lower tube lighting pose."""
+    poses = {
+        0: [0.052897,-0.392336,-0.016153,1.528,1.439,-0.049],
+        5: [0.045399,-0.35408,-0.27014,1.918,1.457,0.374],
+    }
+    try:
+        pose = poses[layer_offset]
+    except KeyError as error:
+        raise ValueError("layer_offset must be 0 (T1-T5) or 5 (T6-T10)") from error
+    logger.info(arm_left.rm_movel(pose, 20, 0, 0, 1))
+
+
+def run_ui_coordinate_point(point_name: str, pose: list[float]) -> int:
+    """Run one coordinate-table pose on its assigned arm for manual calibration."""
+    if point_name not in UI_POINT_NAMES:
+        raise ValueError(f"未知 UI 点位：{point_name}")
+    if len(pose) != 6:
+        raise ValueError("位姿必须包含 X、Y、Z、RX、RY、RZ 六个值")
+    try:
+        target_pose = [float(value) for value in pose]
+    except (TypeError, ValueError) as error:
+        raise ValueError("位姿必须全部为数字") from error
+    arm_name = "右臂" if point_name in RIGHT_ARM_UI_POINT_NAMES else "左臂"
+    # This is a deliberate manual-calibration command.  It bypasses the
+    # automatic task gate; GUI/main.py permit it only after the scheduler is
+    # paused and no paired tube task remains active.
+    arm = arm_right if point_name in RIGHT_ARM_UI_POINT_NAMES else arm_left
+    result = arm._controller.rm_movel(target_pose, 20, 0, 0, 1)
+    logger.info("手动点位运行：%s -> %s，返回码：%s", arm_name, point_name, result)
+    if isinstance(result, int) and result != 0:
+        raise RuntimeError(f"{arm_name}移动到“{point_name}”失败，SDK 返回码 {result}")
+    return result
+
+
+def run_ui_joint_point(point_name: str, joints: list[float]) -> int:
+    """Run one joint-table row on its assigned arm for manual calibration."""
+    if point_name not in UI_POINT_NAMES:
+        raise ValueError(f"未知 UI 点位：{point_name}")
+    if len(joints) != 6:
+        raise ValueError("关节数据必须包含 J1 至 J6 六个值")
+    try:
+        target_joints = [float(value) for value in joints]
+    except (TypeError, ValueError) as error:
+        raise ValueError("关节数据必须全部为数字") from error
+    arm_name = "右臂" if point_name in RIGHT_ARM_UI_POINT_NAMES else "左臂"
+    arm = arm_right if point_name in RIGHT_ARM_UI_POINT_NAMES else arm_left
+    result = arm._controller.rm_movej(target_joints, 20, 0, 0, 1)
+    logger.info("手动关节点位运行：%s -> %s，返回码：%s", arm_name, point_name, result)
+    if isinstance(result, int) and result != 0:
+        raise RuntimeError(f"{arm_name}运行关节点位“{point_name}”失败，SDK 返回码 {result}")
+    return result
+
 gun_command = {
     "电机复位": "3E 30 31 47 36 31 35 38",
     "首次吸液":"3E 30 31 4D 36 36 44 38",
@@ -258,8 +314,8 @@ def board_to_real_tubepan(i: int, j: int,location: str,numble:int=1) -> list[flo
     origin_x_2, origin_y_2, origin_z_2, rx_2, ry_2, rz_2 = tubepan_2_base_coordinate
     origin_x_3, origin_y_3, origin_z_3, rx_3, ry_3, rz_3 = tubepan_3_base_coordinate
     origin_x_4, origin_y_4, origin_z_4, rx_4, ry_4, rz_4 = tubepan_4_base_coordinate
-    x_step = -0.0410  # 横向：从左到右
-    y_step = -0.0385  # 纵向：从下到上
+    x_step = -0.042  # 横向：从左到右
+    y_step = -0.038  # 纵向：从下到上
     z_step=0.0658
     if not (0 <= i <= 4 and 0 <= j <= 6):
         raise ValueError("棋盘坐标范围：i 为 0~4，j 为 0~6")
@@ -287,7 +343,7 @@ def board_to_real_tubepan(i: int, j: int,location: str,numble:int=1) -> list[flo
         if location == "top":
             return [x, y, origin_z_3, rx_3, ry_3, rz_3]
         elif location == "bottom":
-            return [x, y, origin_z_3 - z_step, rx_3, ry_3, rz_3]
+            return [x, y, origin_z_3 - z_step-0.007, rx_3, ry_3, rz_3]
         else:
             raise ValueError("location must be 'top' or 'bottom'")
     if numble==4:
@@ -296,7 +352,7 @@ def board_to_real_tubepan(i: int, j: int,location: str,numble:int=1) -> list[flo
         if location == "top":
             return [x, y, origin_z_4, rx_4, ry_4, rz_4]
         elif location == "bottom":
-            return [x, y, origin_z_4 - z_step, rx_4, ry_4, rz_4]
+            return [x, y, origin_z_4 - z_step-0.01, rx_4, ry_4, rz_4]
         else:
             raise ValueError("location must be 'top' or 'bottom'")
 def board_to_real_bottle(i: int, j: int, location: str) -> list[float]:
@@ -346,7 +402,7 @@ def board_to_real_tubejia_left(index: int, location: str) -> list[float]:
             "location 必须是 'front'、'inner_up' 或 'inner'"
         )
 
-    return [x, y, z, rx_origin, ry_origin, rz_origin]
+    return [x, y, z+0.002, rx_origin, ry_origin, rz_origin]
 
 
 # line_1 每次被队列调用时，都取一个 9 x 9 棋盘坐标。
@@ -520,6 +576,7 @@ def line_10():
     _run_right_line_6_10(10)
 def _run_left_line_1_5(line_number: int) -> None:
     """夹取试管并放入 line_11~line_15 对应的试管盘列。"""
+    logger.info(f"到达摄像位{arm_left.rm_movel( [0.052897,-0.382336,0.000153,1.528,1.439,-0.049], 20, 0, 0, 1)}" )
     refresh_applied_ui_coordinates()
     tubepan_column, tubepan_row = next_tubepan_position(line_number)
     tubejia_position = line_number - 10
@@ -536,29 +593,34 @@ def _run_left_line_1_5(line_number: int) -> None:
     logger.info(arm_left.rm_movel([0.154335,-0.121335,-0.238573+0.04,-3.042,1.505,1.734], 40, 0, 0, 1))
     logger.info(arm_left.rm_movej([22.093,-51.043,-105.334,107.462,89.247,-115.136], 40, 0, 0, 1))
     logger.info(arm_left.rm_movej([24.621,-21.742,-120.282,105.227,109.166,-126.772], 40, 0, 0, 1))#front
-    logger.info(arm_left.rm_movel(board_to_real_tubepan(tubepan_column, 0, "top", 2), 40, 0, 0, 1))
+    logger.info(arm_left.rm_movel([board_to_real_tubepan(tubepan_column, 0, "top", 2)[0], board_to_real_tubepan(tubepan_column, 0, "top", 2)[1]+0.03, 
+                                   board_to_real_tubepan(tubepan_column, 0, "top", 2)[2], board_to_real_tubepan(tubepan_column, 0, "top", 2)[3], board_to_real_tubepan(tubepan_column, 0, "top", 2)[4], board_to_real_tubepan(tubepan_column, 0, "top", 2)[5]], 40, 0, 0, 1))
     logger.info(arm_left.rm_movel(board_to_real_tubepan(tubepan_column, tubepan_row, "top", 2), 40, 0, 0, 1))
     logger.info(arm_left.rm_movel(board_to_real_tubepan(tubepan_column, tubepan_row, "bottom", 2), 40, 0, 0, 1))
     send_modbus_rtu_data(data_hex=gun_command["松开"])
     time.sleep(1)
     logger.info(arm_left.rm_movel(board_to_real_tubepan(tubepan_column, tubepan_row, "top", 2), 40, 0, 0, 1))
-    logger.info(arm_left.rm_movel(board_to_real_tubepan(tubepan_column, 0, "top", 2), 40, 0, 0, 1))
+    logger.info(arm_left.rm_movel([board_to_real_tubepan(tubepan_column, 0, "top", 2)[0], board_to_real_tubepan(tubepan_column, 0, "top", 2)[1]+0.03, 
+                                       board_to_real_tubepan(tubepan_column, 0, "top", 2)[2], board_to_real_tubepan(tubepan_column, 0, "top", 2)[3], board_to_real_tubepan(tubepan_column, 0, "top", 2)[4], board_to_real_tubepan(tubepan_column, 0, "top", 2)[5]], 40, 0, 0, 1))
     logger.info(arm_left.rm_movej([24.621,-21.742,-120.282,105.227,109.166,-126.772], 40, 0, 0, 1))#front
     logger.info(arm_left.rm_movej([1.027,32.735,-131.745,89.353,6.828,-88.864], 40, 0, 0, 1))#竖直过渡
     logger.info(arm_left.rm_movej([-34.6,-6.785,-121.143,69.384,-114.174,-40.068], 40, 0, 0, 1))#front2
-    logger.info(arm_left.rm_movel(board_to_real_tubepan(tubepan_column,0, "top", 4), 40, 0, 0, 1))
+    logger.info(arm_left.rm_movel([board_to_real_tubepan(tubepan_column,0, "top", 4)[0], board_to_real_tubepan(tubepan_column,0, "top", 4)[1]-0.03,
+                                    board_to_real_tubepan(tubepan_column,0, "top", 4)[2],board_to_real_tubepan(tubepan_column,0, "top", 4)[3],board_to_real_tubepan(tubepan_column,0, "top", 4)[4],board_to_real_tubepan(tubepan_column,0, "top", 4)[5]],  40, 0, 0, 1))
     logger.info(arm_left.rm_movel(board_to_real_tubepan(tubepan_column,6- tubepan_row, "top", 4), 40, 0, 0, 1))
     logger.info(arm_left.rm_movel(board_to_real_tubepan(tubepan_column,6- tubepan_row, "bottom", 4), 40, 0, 0, 1))
     send_modbus_rtu_data(data_hex=gun_command["夹取"])
     time.sleep(1)
     logger.info(arm_left.rm_movel(board_to_real_tubepan(tubepan_column,6- tubepan_row, "top", 4), 40, 0, 0, 1))
     logger.info(arm_left.rm_movel(board_to_real_tubepan(tubepan_column,0, "top", 4), 40, 0, 0, 1))
+    logger.info(arm_left.rm_movel([board_to_real_tubepan(tubepan_column,0, "top", 4)[0], board_to_real_tubepan(tubepan_column,0, "top", 4)[1]-0.03,
+                                        board_to_real_tubepan(tubepan_column,0, "top", 4)[2],board_to_real_tubepan(tubepan_column,0, "top", 4)[3],board_to_real_tubepan(tubepan_column,0, "top", 4)[4],board_to_real_tubepan(tubepan_column,0, "top", 4)[5]],  40, 0, 0, 1))
     logger.info(arm_left.rm_movej([-34.6,-6.785,-121.143,69.384,-114.174,-40.068], 40, 0, 0, 1))#front2
     logger.info(arm_left.rm_movej([1.027,32.735,-131.745,89.353,6.828,-88.864], 40, 0, 0, 1))#竖直过渡
     logger.info(arm_left.rm_movej([24.621,-21.742,-120.282,105.227,109.166,-126.772], 40, 0, 0, 1))#front
     logger.info(arm_left.rm_movej([22.093,-51.043,-105.334,107.462,89.247,-115.136], 40, 0, 0, 1))
     logger.info(arm_left.rm_movel([0.154335,-0.121335,-0.238573,-3.042,1.505,1.734], 40, 0, 0, 1))    
-    logger.info(arm_left.rm_movej([-95.788,-85.057,-102.034,-5.45,96.4,-90.384], 20, 0, 0, 1))
+    logger.info(arm_left.rm_movej([-95.791,-85.058,-102.036,-5.45,96.48,-84.07], 20, 0, 0, 1))
     logger.info(arm_left.rm_movel([0.059938,-0.37466,0.077475,0.674,1.546,-0.884], 40, 0, 0, 1))
     logger.info(arm_left.rm_movel(board_to_real_tubejia_left(tubejia_position,"front"), 40, 0, 0, 1))
     logger.info(arm_left.rm_movel(board_to_real_tubejia_left(tubejia_position,"inner_up"), 40, 0, 0, 1))
@@ -568,7 +630,7 @@ def _run_left_line_1_5(line_number: int) -> None:
     logger.info(arm_left.rm_movel(board_to_real_tubejia_left(tubejia_position,"inner_up"), 40, 0, 0, 1))
     logger.info(arm_left.rm_movel(board_to_real_tubejia_left(tubejia_position,"front"), 40, 0, 0, 1))
     logger.info(arm_left.rm_movel([0.059938,-0.37466,0.077475,0.674,1.546,-0.884], 40, 0, 0, 1))
-    logger.info(arm_left.rm_movej([-95.788,-85.057,-102.034,-5.45,96.4,-90.384], 20, 0, 0, 1))
+    logger.info(arm_left.rm_movel([0.052897,-0.392336,-0.016153,1.528,1.439,-0.049], 20, 0, 0, 1))
 def line_11():
     _run_left_line_1_5(11)
 def line_12():
@@ -581,6 +643,7 @@ def line_15():
     _run_left_line_1_5(15)  
 def _run_left_line_6_10(line_number: int) -> None:
     """夹取试管并放入 line_16~line_20 对应的试管盘列。"""
+    logger.info(f"到达摄像位{arm_left.rm_movel([0.045399,-0.35408,-0.27014,1.918,1.457,0.374], 20, 0, 0, 1)}" )
     refresh_applied_ui_coordinates()
     tubepan_column, tubepan_row = next_tubepan_position(line_number)
     tubejia_position = line_number - 10
@@ -592,8 +655,11 @@ def _run_left_line_6_10(line_number: int) -> None:
     time.sleep(1)
     print(arm_left.rm_movel(board_to_real_tubejia_left(tubejia_position,"inner_up"), 20, 0, 0, 1))
     print(arm_left.rm_movel(board_to_real_tubejia_left(tubejia_position,"front"), 20, 0, 0, 1))
+    print(arm_left.rm_movel(board_to_real_tubejia_left(6,"front"), 20, 0, 0, 1))
     logger.info(f"到达试管盘区域入口{arm_left.rm_movej([18.988,-62.038,-117.375,107.236,90.135,-89.457], 20, 0, 0, 1)}")
     logger.info(f"到达试管盘入口{arm_left.rm_movej([43.838,18.212,-94.177,81.176,123.857,-195.841], 20, 0, 0, 1)}" )
+    logger.info(f"{arm_left.rm_movel([board_to_real_tubepan(tubepan_column, 0, "top", 1)[0], board_to_real_tubepan(tubepan_column, 0, "top", 1)[1]+0.032,
+                                       board_to_real_tubepan(tubepan_column, 0, "top", 1)[2],3.052,1.43,1.489], 20, 0, 0, 1)}" )
     logger.info(f"到达试管盘第一排{arm_left.rm_movel(board_to_real_tubepan(tubepan_column, 0, "top", 1), 20, 0, 0, 1)}" )
     logger.info(f"到达试管放置位入口{arm_left.rm_movel(board_to_real_tubepan(tubepan_column, tubepan_row, "top", 1), 20, 0, 0, 1)}")
     logger.info(f"放入试管{arm_left.rm_movel(board_to_real_tubepan(tubepan_column, tubepan_row, "bottom", 1), 20, 0, 0, 1)}")
@@ -601,9 +667,13 @@ def _run_left_line_6_10(line_number: int) -> None:
     time.sleep(1)
     logger.info(f"到达试管放置位出口{arm_left.rm_movel(board_to_real_tubepan(tubepan_column, tubepan_row, "top", 1), 20, 0, 0, 1)}")
     logger.info(f"到达试管盘第一排出口{arm_left.rm_movel(board_to_real_tubepan(tubepan_column, 0, "top", 1), 20, 0, 0, 1)}" )
+    logger.info(f"{arm_left.rm_movel([board_to_real_tubepan(tubepan_column, 0, "top", 1)[0], board_to_real_tubepan(tubepan_column, 0, "top", 1)[1]+0.032,
+                                           board_to_real_tubepan(tubepan_column, 0, "top", 1)[2],3.052,1.43,1.489], 20, 0, 0, 1)}" )
     logger.info(f"到达试管盘出口{arm_left.rm_movej([43.838,18.212,-94.177,81.176,123.857,-195.841], 20, 0, 0, 1)}" )
     logger.info(f"到达竖直过渡位{arm_left.rm_movej([99.24,-8.625,10.078,77.791,112.972,-186.484], 20, 0, 0, 1)}" )
-    logger.info(f"到达取试管入口{arm_left.rm_movej([134.324,-19.217,93.518,97.961,123.523,-166.53], 20, 0, 0, 1)}" )
+    logger.info(f"到达取试管入口{arm_left.rm_movej([-69.113,23.429,-100.645,103.495,-118.852,21.402], 20, 0, 0, 1)}" )
+    logger.info(f"{arm_left.rm_movel([board_to_real_tubepan(tubepan_column, 0, "top", 3)[0], board_to_real_tubepan(tubepan_column, 0, "top", 3)[1]-0.032,
+                                       board_to_real_tubepan(tubepan_column, 0, "top", 3)[2],-3.102,1.345,-1.554], 20, 0, 0, 1)}" )
     logger.info(f"到达取试管区第一排{arm_left.rm_movel(board_to_real_tubepan(tubepan_column,0, "top", 3), 20, 0, 0, 1)}" )
     logger.info(f"到达取试管位{arm_left.rm_movel(board_to_real_tubepan(tubepan_column,6- tubepan_row, "top", 3), 20, 0, 0, 1)}" )
     logger.info(f"到达取试管位{arm_left.rm_movel(board_to_real_tubepan(tubepan_column,6- tubepan_row, "bottom", 3), 20, 0, 0, 1)}" )
@@ -611,12 +681,14 @@ def _run_left_line_6_10(line_number: int) -> None:
     time.sleep(1)
     logger.info(f"到达取试管位{arm_left.rm_movel(board_to_real_tubepan(tubepan_column,6- tubepan_row, "top", 3), 20, 0, 0, 1)}" )
     logger.info(f"到达取试管区出口第一排{arm_left.rm_movel(board_to_real_tubepan(tubepan_column,0, "top", 3), 20, 0, 0, 1)}" )
-    logger.info(f"到达取试管出口{arm_left.rm_movej([134.324,-19.217,93.518,97.961,123.523,-166.53], 20, 0, 0, 1)}" )
+    logger.info(f"{arm_left.rm_movel([board_to_real_tubepan(tubepan_column, 0, "top", 3)[0], board_to_real_tubepan(tubepan_column, 0, "top", 3)[1]-0.032,
+                                           board_to_real_tubepan(tubepan_column, 0, "top", 3)[2],-3.102,1.345,-1.554], 20, 0, 0, 1)}" )
+    logger.info(f"到达取试管出口{arm_left.rm_movej([-69.113,23.429,-100.645,103.495,-118.852,21.402], 20, 0, 0, 1)}" )
     logger.info(f"到达竖直过渡位{arm_left.rm_movej([99.24,-8.625,10.078,77.791,112.972,-186.484], 20, 0, 0, 1)}" )
     logger.info(f"到达试管盘出口{arm_left.rm_movej([43.838,18.212,-94.177,81.176,123.857,-195.841], 20, 0, 0, 1)}" )
     logger.info(f"到达试管盘区域出口{arm_left.rm_movej([18.988,-62.038,-117.375,107.236,90.135,-89.457], 20, 0, 0, 1)}")
     logger.info(f"摄像过渡位{arm_left.rm_movej([-53.227,-64.068,-97.108,36.672,76.349,-99.407], 20, 0, 0, 1)}" )
-    logger.info(f"到达摄像位{arm_left.rm_movej([-35.404,-90.236,-70.988,53.451,77.997,-104.6], 20, 0, 0, 1)}" )      
+    logger.info(f"到达摄像位{arm_left.rm_movej([-35.411,-90.236,-70.996,53.438,80.271,-98.911], 20, 0, 0, 1)}" )      
     print(arm_left.rm_movel(board_to_real_tubejia_left(tubejia_position,"front"), 20, 0, 0, 1))
     print(arm_left.rm_movel(board_to_real_tubejia_left(tubejia_position,"inner_up"), 20, 0, 0, 1))
     print(arm_left.rm_movel(board_to_real_tubejia_left(tubejia_position,"inner"), 20, 0, 0, 1))
@@ -624,7 +696,7 @@ def _run_left_line_6_10(line_number: int) -> None:
     time.sleep(1)    
     print(arm_left.rm_movel(board_to_real_tubejia_left(tubejia_position,"inner_up"), 20, 0, 0, 1))
     print(arm_left.rm_movel(board_to_real_tubejia_left(tubejia_position,"front"), 20, 0, 0, 1))
-    logger.info(f"到达摄像位{arm_left.rm_movej([-35.404,-90.236,-70.988,53.451,77.997,-104.6], 20, 0, 0, 1)}" )
+    logger.info(f"到达摄像位{arm_left.rm_movej([-35.411,-90.236,-70.996,53.438,80.271,-98.911], 20, 0, 0, 1)}" )
 def line_16():
     _run_left_line_6_10(16)
 def line_17():
@@ -638,8 +710,18 @@ def line_20():
 
 if __name__ == "__main__":
     try:
-        line_6()
-        
+        # line_number=16
+        # refresh_applied_ui_coordinates()
+        # tubepan_column, tubepan_row = next_tubepan_position(line_number)
+        # # line_6()
+        # logger.info(f"到达竖直过渡位{arm_left.rm_movej([99.24,-8.625,10.078,77.791,112.972,-186.484], 20, 0, 0, 1)}" )
+        # logger.info(f"到达取试管入口{arm_left.rm_movej([134.324,-19.217,93.518,97.961,123.523,-166.53], 20, 0, 0, 1)}" )
+        # logger.info(f"{arm_left.rm_movel([board_to_real_tubepan(tubepan_column, 0, "top", 3)[0], board_to_real_tubepan(tubepan_column, 0, "top", 3)[1]-0.032,
+        #                                        board_to_real_tubepan(tubepan_column, 0, "top", 3)[2],3.052,1.43,1.489], 20, 0, 0, 1)}" )
+        logger.info(arm_right.rm_movel(board_to_real_qingtou(0,0,"middle"), 20, 0, 0, 1))
+        # logger.info(arm_right.rm_movel(board_to_real_bottle(0,0,"top"), 20, 0, 0, 1))
+        # line_11()
+        # logger.info(f"到达试管放置位出口{arm_left.rm_movel(board_to_real_tubepan(0,0, "bottom", 4), 20, 0, 0, 1)}")
         pass
     finally:
         arm_right.rm_delete_robot_arm()

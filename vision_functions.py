@@ -24,6 +24,7 @@ from typing import Callable, Optional, Tuple, Union
 
 import cv2
 import numpy as np
+from camera_backend import capture_backends
 
 MAX_TUBES = 10
 COLORS = ((0, 255, 0), (255, 255, 0), (255, 0, 255), (0, 165, 255), (0, 128, 255))
@@ -190,27 +191,22 @@ def parse_camera_source(value: str) -> Union[int, str]:
         return value
 
 
-# 功能：按 Windows 后端优先级打开本地相机，或直接打开 URL/文件源。
-# 参数：source 为编号或地址；backend_name 为 auto、dshow、msmf。
+# 功能：按系统选择后端打开本地相机，或直接打开 URL/文件源。
+# 参数：source 为编号或地址；backend_name 为 auto、dshow、msmf、v4l2。
 # 返回：成功打开的 cv2.VideoCapture；全部失败时返回最后一个失败对象供调用方报错。
 
 def open_capture(source: Union[int, str], backend_name: str) -> cv2.VideoCapture:
-    """在 Windows 上打开本地 UVC 相机，优先指定后端并自动回退其他可用后端。"""
+    """打开本地相机；auto 在 Windows 使用 DirectShow，在 Linux 使用 V4L2。"""
     if isinstance(source, str):
         return cv2.VideoCapture(source)
 
-    fallback_order = {
-        "auto": (cv2.CAP_ANY, cv2.CAP_DSHOW, cv2.CAP_MSMF),
-        "dshow": (cv2.CAP_DSHOW, cv2.CAP_MSMF, cv2.CAP_ANY),
-        "msmf": (cv2.CAP_MSMF, cv2.CAP_DSHOW, cv2.CAP_ANY),
-    }
     last_capture: Optional[cv2.VideoCapture] = None
-    for backend in fallback_order[backend_name]:
+    for backend in capture_backends(backend_name):
+        if last_capture is not None:
+            last_capture.release()
         capture = cv2.VideoCapture(source, backend)
         if capture.isOpened():
             return capture
-        if last_capture is not None:
-            last_capture.release()
         last_capture = capture
     # 返回最后一次失败的对象，使调用方按统一路径给出错误信息。
     return last_capture if last_capture is not None else cv2.VideoCapture()
@@ -349,21 +345,43 @@ def find_liquid_level(frame: np.ndarray, roi: Rect) -> Tuple[Optional[int], floa
     valid = score[upper_exclusion:h - lower_exclusion]
     if valid.size == 0:
         return None, 0.0
-    # argmax 返回的是去除顶部 upper_exclusion 后的索引，需加回该偏移才是 ROI 内完整行号。
-    row = int(np.argmax(valid)) + upper_exclusion
-    # 使用峰值相对有效区域中位数的强度估算可靠性，而非绝对亮度，因而对整体曝光变化更稳健。
-    # A purely relative score is unstable on a nearly uniform backlight: the
-    # background median may be close to zero and tiny texture becomes 1.00.
-    # Require both a relative peak and a visible absolute brightness change.
-    peak_score = float(score[row])
-    relative_confidence = float((peak_score / (np.median(valid) + 1e-6) - 1.0) / 5.0)
-    absolute_confidence = peak_score / 3.0
-    confidence = float(np.clip(min(relative_confidence, absolute_confidence), 0.0, 1.0))
+    # 分层液体会形成多条水平界面。此前直接取全局最大峰，较强的下层分界面会覆盖真正的
+    # 上液面；这里改为提取可靠的局部峰，并从上到下选择第一条。若顶部候选不可靠，宁可
+    # 返回未识别，也绝不回退到更下方的分层界面。
+    median_score = float(np.median(valid))
+    mad_score = float(np.median(np.abs(valid - median_score)))
+    # 同时要求绝对亮度变化和相对背景的突出程度，抑制背光纹理产生的微弱峰。
+    candidate_floor = max(1.0, median_score + 2.5 * max(mad_score, 0.20))
+    minimum_spacing = max(6, int(h * 0.04))
 
-    # After smoothing, sub-one-gray-level changes are normally backlight
-    # variation, sensor noise, or glass texture, not a liquid boundary.
-    has_reliable_level = peak_score >= 1.0 and confidence >= 0.10
-    return (y + row if has_reliable_level else None), confidence
+    candidates: list[tuple[int, float, float]] = []
+    for offset in range(1, len(valid) - 1):
+        peak_score = float(valid[offset])
+        if peak_score < candidate_floor:
+            continue
+        if peak_score < float(valid[offset - 1]) or peak_score < float(valid[offset + 1]):
+            continue
+
+        relative_confidence = float((peak_score / (median_score + 1e-6) - 1.0) / 5.0)
+        absolute_confidence = peak_score / 3.0
+        confidence = float(np.clip(min(relative_confidence, absolute_confidence), 0.0, 1.0))
+        if confidence >= 0.10:
+            candidates.append((offset + upper_exclusion, peak_score, confidence))
+
+    if not candidates:
+        return None, 0.0
+
+    # 同一条界面经平滑后可能出现相邻多个局部峰；将它们合并，只保留其中最强的一点。
+    merged_candidates: list[tuple[int, float, float]] = []
+    for candidate in candidates:
+        if merged_candidates and candidate[0] - merged_candidates[-1][0] < minimum_spacing:
+            if candidate[1] > merged_candidates[-1][1]:
+                merged_candidates[-1] = candidate
+        else:
+            merged_candidates.append(candidate)
+
+    row, _peak_score, confidence = merged_candidates[0]
+    return y + row, confidence
 
 
 # 功能：绘制单图检测的背光板、试管、限位线、液面线和状态文字。
@@ -596,6 +614,8 @@ class LineActionWorker:
         start_paused: bool = False,
         pause_callback: Optional[Callable[[bool], None]] = None,
         task_detail_provider: Optional[Callable[[int], Optional[str]]] = None,
+        completion_callback: Optional[Callable[[int, Optional[str]], None]] = None,
+        left_arm_queue_delay_provider: Optional[Callable[[], float]] = None,
     ) -> None:
         if len(actions) != 20:
             raise ValueError("actions must contain line_1 through line_20")
@@ -607,10 +627,14 @@ class LineActionWorker:
         self._task_details: list[Optional[str]] = [None] * 20
         self._last_completed_details: list[Optional[str]] = [None] * 20
         self._task_detail_provider = task_detail_provider
+        self._completion_callback = completion_callback
+        self._left_arm_queue_delay_provider = left_arm_queue_delay_provider
+        self._queued_at: list[Optional[float]] = [None] * 20
         # A tube task is a left-arm line (11--20) followed by its matching
         # right-arm line (1--10).  Keep exactly one such pair in flight so a
         # layer switch never has to wait for a backlog of other tubes.
         self._active_pair: Optional[int] = None
+        self._cancelled_pairs: set[int] = set()
         self._sequence = 0
         self._running_line: Optional[int] = None
         self._execution_allowed = threading.Event()
@@ -671,6 +695,29 @@ class LineActionWorker:
         with self._lock:
             if self._active_pair == line_number:
                 self._active_pair = None
+            self._cancelled_pairs.discard(line_number)
+
+    def clear_queued_tasks(self) -> Optional[int]:
+        """Discard queued tube actions without resuming or issuing arm commands.
+
+        A motion already handed to a robot controller cannot be safely stopped
+        here.  Its paired follow-up action is cancelled, so Reset never causes
+        another queued arm action to begin.
+        """
+        with self._lock:
+            active_pair = self._active_pair
+            if active_pair is not None:
+                self._cancelled_pairs.add(active_pair)
+            for index, state in enumerate(self._states):
+                if state == QUEUED:
+                    self._states[index] = IDLE
+                    self._task_details[index] = None
+                    self._errors[index] = None
+                    self._queued_at[index] = None
+            if self._running_line is None and active_pair is not None:
+                self._active_pair = None
+                self._cancelled_pairs.discard(active_pair)
+            return self._running_line
 
     def _enqueue_line(self, line_number: int) -> bool:
         if not 1 <= line_number <= 20:
@@ -683,6 +730,7 @@ class LineActionWorker:
             self._states[index] = QUEUED
             self._errors[index] = None
             self._task_details[index] = detail
+            self._queued_at[index] = time.monotonic()
             sequence = self._sequence
             self._sequence += 1
         # A completed left-arm action queues its paired right-arm action with
@@ -725,6 +773,34 @@ class LineActionWorker:
         with self._lock:
             return self._running_line is not None and self._running_line > 10
 
+    def _left_arm_queue_delay_seconds(self) -> float:
+        """Read the current left-arm queue delay without letting UI errors stop work."""
+        if self._left_arm_queue_delay_provider is None:
+            return 0.0
+        try:
+            return max(0.0, float(self._left_arm_queue_delay_provider()))
+        except (TypeError, ValueError):
+            return 0.0
+
+    def _wait_for_left_arm_delay(self, line_index: int) -> bool:
+        """Wait from queue time until a left-arm command may be dispatched.
+
+        The task remains QUEUED while waiting.  Polling in short intervals lets
+        Pause/Reset discard it promptly, without ever issuing an arm command.
+        """
+        while not self._closing.is_set():
+            with self._lock:
+                if self._states[line_index] != QUEUED:
+                    return False
+                queued_at = self._queued_at[line_index]
+            if queued_at is None:
+                return False
+            remaining = queued_at + self._left_arm_queue_delay_seconds() - time.monotonic()
+            if remaining <= 0.0:
+                return True
+            self._closing.wait(min(remaining, 0.05))
+        return False
+
     # 功能：串行执行队列中的阻塞 line 函数，仅由后台线程调用。
     # 参数：无；任务从内部 Queue 取出。
     # 返回：无；每个任务结束后将对应试管状态恢复为 IDLE。
@@ -734,6 +810,12 @@ class LineActionWorker:
             if line_number is None:
                 return
             line_index = line_number - 1
+            cancelled = False
+
+            # Left-arm lines carry the camera.  Their configurable wait starts
+            # when the task entered the queue, before the command is dispatched.
+            if line_number > 10 and not self._wait_for_left_arm_delay(line_index):
+                continue
 
             # Keep the queued task intact until the UI allows robot commands
             # to be dispatched again.  The vision loop continues separately.
@@ -747,11 +829,18 @@ class LineActionWorker:
                     # that task queued instead of starting it after Pause.
                     if self._paused:
                         continue
+                    if self._states[line_index] != QUEUED:
+                        cancelled = True
+                        break
                     self._states[line_index] = RUNNING
+                    self._queued_at[line_index] = None
                     self._running_line = line_number
                     break
+            if cancelled:
+                continue
             print("开始执行 line_%d。" % line_number, flush=True)
             succeeded = False
+            completed_detail: Optional[str] = None
             try:
                 self._actions[line_index]()
                 succeeded = True
@@ -762,15 +851,26 @@ class LineActionWorker:
             finally:
                 with self._lock:
                     if succeeded:
-                        self._last_completed_details[line_index] = self._task_details[line_index]
+                        completed_detail = self._task_details[line_index]
+                        self._last_completed_details[line_index] = completed_detail
                     self._task_details[line_index] = None
                     self._states[line_index] = IDLE
                     self._running_line = None
                 print("line_%d 执行结束。" % line_number, flush=True)
 
+            if succeeded and line_number <= 10 and self._completion_callback is not None:
+                try:
+                    self._completion_callback(line_number, completed_detail)
+                except Exception as error:
+                    print("line_%d 完成记录失败：%s" % (line_number, error), flush=True)
+
             if succeeded and line_number > 10:
                 right_line_number = line_number - 10
-                if self._enqueue_line(right_line_number):
+                with self._lock:
+                    pair_cancelled = right_line_number in self._cancelled_pairs
+                if pair_cancelled:
+                    self._finish_active_pair(right_line_number)
+                elif self._enqueue_line(right_line_number):
                     print(
                         "line_%d 已成功完成，已加入对应 line_%d。"
                         % (line_number, right_line_number),

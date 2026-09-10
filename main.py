@@ -33,9 +33,10 @@ from vision_functions import (
 def main() -> None:
     parser = argparse.ArgumentParser(description="Four-tube liquid-level controller")
     parser.add_argument("source", nargs="?", default="0", help="camera index or RTSP URL")
-    parser.add_argument("--backend", choices=("auto", "dshow", "msmf"), default="dshow")
-    parser.add_argument("--limit", type=float, default=0.30, help="low-level threshold, default 0.30")
-    parser.add_argument("--duration", type=float, default=1.0, help="continuous low-level duration in seconds")
+    parser.add_argument("--backend", choices=("auto", "dshow", "msmf", "v4l2"), default="auto",
+                        help="camera backend: auto selects DirectShow on Windows, V4L2 on Linux")
+    parser.add_argument("--limit", type=float, help="low-level threshold; overrides the saved GUI value")
+    parser.add_argument("--duration", type=float, help="continuous low-level duration; overrides the saved GUI value")
     parser.add_argument(
         "--min-confidence",
         type=float,
@@ -66,6 +67,13 @@ def main() -> None:
     )
     args = parser.parse_args()
 
+    limit_from_cli = args.limit is not None
+    duration_from_cli = args.duration is not None
+    if args.limit is None:
+        args.limit = 0.30
+    if args.duration is None:
+        args.duration = 1.0
+
     if not 0.0 < args.limit < 1.0:
         parser.error("--limit must be between 0 and 1")
     if args.duration <= 0.0 or args.fps <= 0.0 or args.warmup_frames < 0:
@@ -75,29 +83,57 @@ def main() -> None:
     if not 0.0 <= args.empty_zone < 1.0:
         parser.error("--empty-zone must be between 0 and 1")
 
-    capture = open_capture(parse_camera_source(args.source), args.backend)
-    if not capture.isOpened():
-        raise RuntimeError("无法打开视频源：%s" % args.source)
-    configure_camera_exposure(capture, args.auto_exposure, args.exposure, args.gain)
-
-    for _ in range(args.warmup_frames):
-        ok, _ = capture.read()
-        if not ok:
-            capture.release()
-            raise RuntimeError("相机预热阶段读取失败")
-    ok, frame = capture.read()
-    if not ok or frame is None:
-        capture.release()
-        raise RuntimeError("无法读取首帧")
-
-    saved_rois = load_saved_tube_rois()
-    saved_panel_rois = load_saved_tube_panel_rois()
     runtime_gui = None
     if args.gui:
         # Import lazily so the command-line mode does not require Qt at runtime.
         from gui import RuntimeGui
 
-        runtime_gui = RuntimeGui()
+        runtime_gui = RuntimeGui(camera_backend=args.backend, camera_source=args.source)
+        runtime_gui.camera_capture.warmup_frames = args.warmup_frames
+        capture = runtime_gui.camera_capture
+    else:
+        capture = open_capture(parse_camera_source(args.source), args.backend)
+        if not capture.isOpened():
+            capture.release()
+            raise RuntimeError("无法打开视频源：%s" % args.source)
+        configure_camera_exposure(capture, args.auto_exposure, args.exposure, args.gain)
+        for _ in range(args.warmup_frames):
+            ok, _ = capture.read()
+            if not ok:
+                capture.release()
+                raise RuntimeError("相机预热阶段读取失败")
+
+    def wait_for_camera():
+        """Keep the window usable while disconnected or opening a camera."""
+        while runtime_gui is not None and not runtime_gui.closed:
+            runtime_gui.pump_events()
+            ok, available_frame = capture.read()
+            if ok and available_frame is not None:
+                return available_frame
+            time.sleep(0.02)
+        return None
+
+    if runtime_gui is not None:
+        runtime_gui.pump_events()
+        runtime_gui.choose_camera()
+        frame = wait_for_camera()
+        if frame is None:
+            capture.release()
+            return
+        configure_camera_exposure(capture, args.auto_exposure, args.exposure, args.gain)
+    else:
+        ok, frame = capture.read()
+        if not ok or frame is None:
+            capture.release()
+            raise RuntimeError("无法读取首帧")
+
+    saved_rois = load_saved_tube_rois()
+    saved_panel_rois = load_saved_tube_panel_rois()
+    if runtime_gui is not None:
+        if duration_from_cli:
+            runtime_gui.set_low_level_duration(args.duration)
+        if limit_from_cli:
+            runtime_gui.set_liquid_level_limit(args.limit)
         def update_camera_exposure(
             auto_exposure: str, exposure: Optional[float]
         ) -> tuple[float, float]:
@@ -115,8 +151,9 @@ def main() -> None:
                 runtime_gui.pump_events()
                 ok, next_frame = capture.read()
                 if not ok or next_frame is None:
-                    capture.release()
-                    raise RuntimeError("等待试管框选时无法读取摄像头画面")
+                    next_frame = wait_for_camera()
+                    if next_frame is None:
+                        break
                 frame = next_frame
                 runtime_gui.update_runtime(frame, "请在试管框选页完成上层或下层框选")
             if runtime_gui.closed:
@@ -129,7 +166,10 @@ def main() -> None:
         parser.error("no saved tube ROI record; start the GUI and configure it in the Tube ROI page")
 
     active_layer_offset = runtime_gui.current_layer_offset() if runtime_gui is not None else 0
-    initial_panel = find_central_backlight_panel(frame)
+    # In GUI mode the first camera pose is selected by the operator.  Do not
+    # identify the panel on a pre-start frame; recognition begins only after
+    # the left arm has reached that layer's lighting pose.
+    initial_panel = find_central_backlight_panel(frame) if runtime_gui is None else None
     line_numbers = [
         line_number
         for line_number in sorted(saved_rois)
@@ -148,7 +188,9 @@ def main() -> None:
         line_number in saved_panel_rois for line_number in line_numbers
     ) else ([roi_to_panel_coordinates(roi, initial_panel) for roi in selected_rois] if initial_panel is not None else None)
     rois = selected_rois
-    if initial_panel is None:
+    if runtime_gui is not None:
+        print("等待开始：相机将先移动到所选照射位，再开始图像识别。", flush=True)
+    elif initial_panel is None:
         print("首帧未识别到背光板：已保存四根试管框，等待后续画面捕获背光板。", flush=True)
     else:
         print("首帧背光板已识别，四根试管已完成相对板标定。", flush=True)
@@ -172,6 +214,21 @@ def main() -> None:
             released.add(id(robot_arm))
             robot_arm.rm_delete_robot_arm()
 
+    def refresh_frame_after_camera_move() -> None:
+        """Discard stale pre-move frames before running vision at a new camera pose."""
+        nonlocal frame
+        if runtime_gui is not None:
+            capture.discard_pending_frames()
+            frame = wait_for_camera()
+            if frame is None:
+                raise RuntimeError("相机移动后等待画面时窗口已关闭")
+            return
+        for _ in range(3):
+            ok, next_frame = capture.read()
+            if not ok or next_frame is None:
+                raise RuntimeError("相机移动到照射位后无法读取画面")
+            frame = next_frame
+
     # The GUI controls the worker's dispatch gate.  For a real arm it also
     # closes xiao.py's per-command gate, so pausing during a multi-step task
     # prevents the next motion/Modbus instruction from being sent.
@@ -188,9 +245,26 @@ def main() -> None:
         start_paused=start_paused,
         pause_callback=on_worker_pause_changed,
         task_detail_provider=xiao_module.next_bottle_reagent if xiao_module is not None else None,
+        completion_callback=runtime_gui.record_reagent_addition if runtime_gui is not None else None,
+        left_arm_queue_delay_provider=(
+            lambda: runtime_gui.left_arm_queue_delay_seconds
+        ) if runtime_gui is not None else None,
     )
     if runtime_gui is not None:
         runtime_gui.set_robot_pause_handler(worker.set_paused)
+        if xiao_module is not None:
+            def run_manual_coordinate_point(point_name: str, pose: list[float]):
+                if worker.pair_active():
+                    raise RuntimeError("仍有试管任务正在执行或等待执行，请等待其完成后再运行点位。")
+                return xiao_module.run_ui_coordinate_point(point_name, pose)
+
+            def run_manual_joint_point(point_name: str, joints: list[float]):
+                if worker.pair_active():
+                    raise RuntimeError("仍有试管任务正在执行或等待执行，请等待其完成后再运行关节点位。")
+                return xiao_module.run_ui_joint_point(point_name, joints)
+
+            runtime_gui.set_manual_point_run_handler(run_manual_coordinate_point)
+            runtime_gui.set_manual_joint_run_handler(run_manual_joint_point)
     print(
         "已选择 %d 根试管，并按从左到右映射到 line_1 至 line_%d；液位不足时先执行对应左臂线，再执行右臂线。"
         % (len(rois), len(rois)),
@@ -214,6 +288,7 @@ def main() -> None:
             raise RuntimeError("无法创建录像文件：%s" % output)
 
     low_started: dict[int, Optional[float]] = {line_number: None for line_number in line_numbers}
+    last_frame_shape = frame.shape
     triggered_while_low = {line_number: False for line_number in line_numbers}
     last_records: dict[int, Optional[dict[str, object]]] = {line_number: None for line_number in line_numbers}
     frame_index = 0
@@ -226,9 +301,58 @@ def main() -> None:
     # the upper layer after T1 must continue from T2, not restart from T1.
     next_task_cursors = {0: 0, 5: 0}
 
+    if runtime_gui is not None:
+        def reset_runtime_schedule() -> None:
+            """Clear detection state so the next Start repositions the camera."""
+            nonlocal active_layer_offset, line_numbers, rois, relative_rois
+            nonlocal low_started, triggered_while_low, last_records
+            nonlocal camera_layer_positioned, layer_entered_at, last_layer_task_at
+            nonlocal layer_switch_pending, next_task_cursors
+            worker.clear_queued_tasks()
+            active_layer_offset = runtime_gui.current_layer_offset()
+            line_numbers = [
+                line_number
+                for line_number in sorted(saved_rois)
+                if active_layer_offset < line_number <= active_layer_offset + 5
+            ]
+            if not line_numbers:
+                raise RuntimeError("当前框选层没有试管区域，请先框选后再 Reset。")
+            rois = [clamp_roi(saved_rois[line_number], last_frame_shape) for line_number in line_numbers]
+            relative_rois = [saved_panel_rois[line_number] for line_number in line_numbers] if all(
+                line_number in saved_panel_rois for line_number in line_numbers
+            ) else None
+            low_started = {line_number: None for line_number in line_numbers}
+            triggered_while_low = {line_number: False for line_number in line_numbers}
+            last_records = {line_number: None for line_number in line_numbers}
+            camera_layer_positioned = False
+            layer_entered_at = time.monotonic()
+            last_layer_task_at = layer_entered_at
+            layer_switch_pending = False
+            next_task_cursors = {0: 0, 5: 0}
+
+        runtime_gui.set_run_reset_handler(reset_runtime_schedule)
+        runtime_gui._camera_switch_guard = lambda: (
+            "机械臂任务尚未结束，请等待任务结束后再切换。" if worker.pair_active()
+            else "当前启用了录像，请结束程序后重新选择相机，避免录像尺寸不一致。" if writer is not None
+            else None
+        )
+
+        def on_camera_changed() -> None:
+            nonlocal frame, last_frame_shape
+            ok, selected_frame = capture.read()
+            if ok and selected_frame is not None:
+                frame = selected_frame
+                last_frame_shape = selected_frame.shape
+            reset_runtime_schedule()
+
+        runtime_gui._camera_changed_handler = on_camera_changed
+        runtime_gui.camera_external_updates = True
+        runtime_gui.camera_runtime_ready = True
+
     try:
         while frame is not None:
             now = time.monotonic()
+            liquid_level_limit = runtime_gui.liquid_level_limit if runtime_gui is not None else args.limit
             automatic_layer_control = (
                 runtime_gui is not None
                 and runtime_gui.scheduling_started
@@ -238,6 +362,7 @@ def main() -> None:
                 if not camera_layer_positioned:
                     if xiao_module is not None:
                         xiao_module.move_camera_to_tube_layer(active_layer_offset)
+                        refresh_frame_after_camera_move()
                     camera_layer_positioned = True
                     layer_entered_at = now
                     last_layer_task_at = now
@@ -246,50 +371,64 @@ def main() -> None:
                         % ("上层 T1-T5" if active_layer_offset == 0 else "下层 T6-T10"),
                         flush=True,
                     )
-                # The 10-second timer is an idle timer, not a task-duration
-                # timer.  A long left/right pair must not immediately cause a
-                # layer change when it completes.
-                if worker.pair_active():
-                    last_layer_task_at = now
-                if now - layer_entered_at >= 60.0 or now - last_layer_task_at >= 10.0:
-                    layer_switch_pending = True
-                # Never move the camera in the middle of a left/right tube pair.
-                if layer_switch_pending and not worker.pair_active():
-                    next_layer_offset = 5 if active_layer_offset == 0 else 0
-                    next_line_numbers = [
-                        line_number
-                        for line_number in sorted(saved_rois)
-                        if next_layer_offset < line_number <= next_layer_offset + 5
-                    ]
-                    if next_line_numbers:
-                        if xiao_module is not None:
-                            xiao_module.move_camera_to_tube_layer(next_layer_offset)
-                        active_layer_offset = next_layer_offset
-                        runtime_gui.set_active_camera_layer(active_layer_offset)
-                        line_numbers = next_line_numbers
-                        rois = [
-                            clamp_roi(saved_rois[line_number], frame.shape)
-                            for line_number in line_numbers
-                        ]
-                        relative_rois = [saved_panel_rois[line_number] for line_number in line_numbers] if all(
-                            line_number in saved_panel_rois for line_number in line_numbers
-                        ) else None
-                        low_started = {line_number: None for line_number in line_numbers}
-                        triggered_while_low = {line_number: False for line_number in line_numbers}
-                        last_records = {line_number: None for line_number in line_numbers}
-                        layer_entered_at = now
+                if runtime_gui.layer_run_mode == "dual":
+                    # The 10-second timer is an idle timer, not a task-duration
+                    # timer.  A long left/right pair must not immediately cause a
+                    # layer change when it completes.
+                    if worker.pair_active():
                         last_layer_task_at = now
-                        layer_switch_pending = False
-                        print(
-                            "相机已切换至 %s 照射位。"
-                            % ("上层 T1-T5" if active_layer_offset == 0 else "下层 T6-T10"),
-                            flush=True,
-                        )
+                    if (
+                        now - layer_entered_at >= runtime_gui.layer_switch_duration_seconds
+                        or now - last_layer_task_at >= 10.0
+                    ):
+                        layer_switch_pending = True
+                    # Never move the camera in the middle of a left/right tube pair.
+                    if layer_switch_pending and not worker.pair_active():
+                        next_layer_offset = 5 if active_layer_offset == 0 else 0
+                        next_line_numbers = [
+                            line_number
+                            for line_number in sorted(saved_rois)
+                            if next_layer_offset < line_number <= next_layer_offset + 5
+                        ]
+                        if next_line_numbers:
+                            if xiao_module is not None:
+                                xiao_module.move_camera_to_tube_layer(next_layer_offset)
+                                refresh_frame_after_camera_move()
+                            active_layer_offset = next_layer_offset
+                            runtime_gui.set_active_camera_layer(active_layer_offset)
+                            line_numbers = next_line_numbers
+                            rois = [
+                                clamp_roi(saved_rois[line_number], frame.shape)
+                                for line_number in line_numbers
+                            ]
+                            relative_rois = [saved_panel_rois[line_number] for line_number in line_numbers] if all(
+                                line_number in saved_panel_rois for line_number in line_numbers
+                            ) else None
+                            low_started = {line_number: None for line_number in line_numbers}
+                            triggered_while_low = {line_number: False for line_number in line_numbers}
+                            last_records = {line_number: None for line_number in line_numbers}
+                            layer_entered_at = now
+                            last_layer_task_at = now
+                            layer_switch_pending = False
+                            print(
+                                "相机已切换至 %s 照射位。"
+                                % ("上层 T1-T5" if active_layer_offset == 0 else "下层 T6-T10"),
+                                flush=True,
+                            )
+                else:
+                    # Single-layer mode must never accumulate an old pending
+                    # switch that would prevent newly detected tasks queuing.
+                    layer_switch_pending = False
+            vision_ready = runtime_gui is None or (
+                runtime_gui.scheduling_started and camera_layer_positioned
+            )
             camera_paused = worker.camera_paused()
             if camera_paused:
                 if camera_pause_started is None:
                     camera_pause_started = now
                     print("左臂动作中：已暂停影像识别，保留相机连接和历史识别结果。", flush=True)
+                detected_panel = None
+            elif not vision_ready:
                 detected_panel = None
             else:
                 if camera_pause_started is not None:
@@ -312,6 +451,16 @@ def main() -> None:
                     (0, 0, 255),
                     2,
                 )
+            elif not vision_ready:
+                cv2.putText(
+                    result,
+                    "WAITING TO MOVE CAMERA TO SELECTED LAYER",
+                    (12, 28),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.6,
+                    (0, 255, 255),
+                    2,
+                )
             elif detected_panel is not None:
                 if relative_rois is None:
                     # The first usable panel may arrive after manual ROI
@@ -328,7 +477,7 @@ def main() -> None:
             else:
                 cv2.putText(
                     result,
-                    "PANEL NOT FOUND: static ROI mode",
+                    "WAITING FOR BACKLIGHT PANEL: TUBE DETECTION PAUSED",
                     (12, 28),
                     cv2.FONT_HERSHEY_SIMPLEX,
                     0.6,
@@ -341,6 +490,20 @@ def main() -> None:
             for line_number, roi in zip(line_numbers, rois):
                 tube_index = line_number - 1
                 action_state, action_error = worker.state(tube_index)
+                if not vision_ready:
+                    record = dict(last_records[line_number] or {})
+                    record.update(
+                        {
+                            "tube_index": tube_index + 1,
+                            "roi": list(roi),
+                            "recognition_paused": True,
+                            "action_state": "WAITING FOR CAMERA POSITION",
+                            "action_error": None,
+                            "panel_detected": None,
+                        }
+                    )
+                    current_records.append(record)
+                    continue
                 if camera_paused:
                     # Do not run any image algorithm while the camera-mounted left arm moves.
                     # Keep the last result for JSON/UI state, but do not draw its
@@ -359,6 +522,25 @@ def main() -> None:
                     record["panel_detected"] = None
                     current_records.append(record)
                     continue
+                if detected_panel is None:
+                    # Tube ROIs are meaningful only relative to a detected
+                    # backlight panel.  Never fall back to the stale/static
+                    # image coordinates when that panel is absent.
+                    low_started[line_number] = None
+                    triggered_while_low[line_number] = False
+                    record = dict(last_records[line_number] or {})
+                    record.update(
+                        {
+                            "tube_index": tube_index + 1,
+                            "roi": list(roi),
+                            "recognition_paused": True,
+                            "action_state": "WAITING FOR BACKLIGHT PANEL",
+                            "action_error": None,
+                            "panel_detected": False,
+                        }
+                    )
+                    current_records.append(record)
+                    continue
                 if action_state != IDLE:
                     # 本轮触发已进入队列或正在执行。动作完成后恢复识别时，
                     # 允许 LOW/NO LEVEL 从零重新计时并再次入队。
@@ -368,7 +550,7 @@ def main() -> None:
                         result,
                         tube_index,
                         roi,
-                        args.limit,
+                        liquid_level_limit,
                         action_state,
                         action_error,
                         last_records[line_number],
@@ -385,7 +567,7 @@ def main() -> None:
                     result,
                     tube_index,
                     roi,
-                    args.limit,
+                    liquid_level_limit,
                     action_state,
                     action_error,
                         last_records[line_number],
@@ -413,13 +595,15 @@ def main() -> None:
 
                 # 只有可靠检测到液面且高度达到 limit，才算安全状态。
                 # LOW 与 NO LEVEL 都计入未达到 limit 的持续时间。
-                if fill_ratio is not None and fill_ratio >= args.limit:
+                if fill_ratio is not None and fill_ratio >= liquid_level_limit:
                     low_started[line_number] = None
                     triggered_while_low[line_number] = False
                 elif not triggered_while_low[line_number]:
                     if low_started[line_number] is None:
                         low_started[line_number] = now
-                    elif now - low_started[line_number] >= args.duration:
+                    elif now - low_started[line_number] >= (
+                        runtime_gui.low_level_duration_seconds if runtime_gui is not None else args.duration
+                    ):
                         task_candidates.append(line_number)
 
             # Only one left/right tube pair is active at a time.  Choose the
@@ -444,7 +628,12 @@ def main() -> None:
                     ) % len(line_numbers)
                     print(
                         "T%d 持续 %.1f 秒未检测到液面达到 limit，已加入 line_%d → line_%d 动作队列。"
-                        % (candidate_line, args.duration, candidate_line + 10, candidate_line),
+                        % (
+                            candidate_line,
+                            runtime_gui.low_level_duration_seconds if runtime_gui is not None else args.duration,
+                            candidate_line + 10,
+                            candidate_line,
+                        ),
                         flush=True,
                     )
 
@@ -452,8 +641,11 @@ def main() -> None:
                 "source": args.source,
                 "arm_mode": args.arm_mode,
                 "frame_index": frame_index,
-                "limit_ratio": args.limit,
-                "low_duration_seconds": args.duration,
+                "limit_ratio": liquid_level_limit,
+                "low_duration_seconds": runtime_gui.low_level_duration_seconds if runtime_gui is not None else args.duration,
+                "left_arm_queue_delay_seconds": (
+                    runtime_gui.left_arm_queue_delay_seconds if runtime_gui is not None else 0.0
+                ),
                 "min_confidence": args.min_confidence,
                 "panel": list(detected_panel) if detected_panel is not None else None,
                 "tube_lines": line_numbers,
@@ -471,6 +663,7 @@ def main() -> None:
                 )
                 task = "New tasks paused" if runtime_gui.scheduling_paused else states
                 tube_task_info = {}
+                records_by_line = dict(zip(line_numbers, current_records))
                 for line_number in line_numbers:
                     # Each displayed tube is processed as a pair: line_11~20
                     # moves its tube with the left arm, then line_1~10 adds
@@ -480,7 +673,23 @@ def main() -> None:
                     left_state, _left_error, _left_reagent, _left_completed = worker.task_info(line_number + 9)
                     action_state = left_state if left_state != IDLE else right_state
                     next_reagent = current_reagent or worker.next_task_detail(line_number - 1)
-                    tube_task_info[line_number] = (action_state, next_reagent, last_reagent)
+                    record = records_by_line.get(line_number, {})
+                    fill_ratio = record.get("fill_ratio")
+                    if isinstance(fill_ratio, (int, float)):
+                        liquid_level = "%.1f%%" % (fill_ratio * 100)
+                    elif record.get("action_state") == "WAITING FOR BACKLIGHT PANEL":
+                        liquid_level = "等待背光板"
+                    elif record.get("recognition_paused"):
+                        liquid_level = "识别暂停"
+                    else:
+                        liquid_level = "未识别"
+                    tube_task_info[line_number] = (
+                        action_state,
+                        next_reagent,
+                        last_reagent,
+                        liquid_level,
+                        fill_ratio if isinstance(fill_ratio, (int, float)) else None,
+                    )
                 runtime_gui.update_runtime(result, task, frame, tube_task_info)
                 runtime_gui.pump_events()
                 if runtime_gui.closed:
@@ -527,8 +736,19 @@ def main() -> None:
                     break
 
             ok, frame = capture.read()
-            if not ok:
-                frame = None
+            if not ok or frame is None:
+                if runtime_gui is None:
+                    frame = None
+                else:
+                    # Stop dispatch on loss of video, but keep configuration and
+                    # camera selection available instead of closing the GUI.
+                    worker.set_paused(True)
+                    runtime_gui.scheduling_paused = True
+                    runtime_gui._refresh_run_control()
+                    low_started = {line_number: None for line_number in line_numbers}
+                    frame = wait_for_camera()
+            if frame is not None:
+                last_frame_shape = frame.shape
             frame_index += 1
     finally:
         capture.release()
@@ -541,4 +761,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-

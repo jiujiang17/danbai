@@ -1,11 +1,17 @@
 {
   "source": "0",
   "arm_mode": "real",
-  "frame_index": 24721,
+  "frame_index": 1450,
   "limit_ratio": 0.3,
-  "low_duration_seconds": 1.0,
+  "low_duration_seconds": 5.0,
+  "left_arm_queue_delay_seconds": 20.0,
   "min_confidence": 0.2,
-  "panel": null,
+  "panel": [
+    116,
+    115,
+    426,
+    117
+  ],
   "tube_lines": [
     1,
     2,
@@ -15,121 +21,121 @@
   ],
   "normalized_tube_rois": [
     [
-      0.020134228187919462,
-      0.11180124223602485,
-      0.13870246085011187,
-      0.6770186335403726
+      0.014563106796116505,
+      0.018518518518518517,
+      0.13592233009708737,
+      0.9814814814814815
     ],
     [
-      0.2348993288590604,
-      0.08695652173913043,
-      0.12304250559284116,
-      0.7453416149068323
+      0.21844660194174756,
+      0.018518518518518517,
+      0.12864077669902912,
+      0.9722222222222222
     ],
     [
-      0.42953020134228187,
-      0.08695652173913043,
-      0.1185682326621924,
-      0.7329192546583851
+      0.4223300970873786,
+      0.037037037037037035,
+      0.13106796116504854,
+      0.9629629629629629
     ],
     [
-      0.6286353467561522,
-      0.09316770186335403,
-      0.1342281879194631,
-      0.7391304347826086
+      0.6286407766990292,
+      0.0,
+      0.13349514563106796,
+      0.9814814814814815
     ],
     [
-      0.8389261744966443,
-      0.11801242236024845,
-      0.1185682326621924,
-      0.7267080745341615
+      0.8300970873786407,
+      0.027777777777777776,
+      0.1407766990291262,
+      0.9722222222222222
     ]
   ],
   "tubes": [
     {
       "tube_index": 1,
       "roi": [
-        159,
-        203,
-        66,
-        90
+        122,
+        117,
+        58,
+        115
       ],
       "liquid_y": null,
       "fill_ratio": null,
       "confidence": 0.0,
       "recognition_paused": false,
-      "action_state": "CAMERA PAUSED",
+      "action_state": "IDLE",
       "action_error": null,
       "limit_reached": false,
-      "panel_detected": null
+      "panel_detected": true
     },
     {
       "tube_index": 2,
       "roi": [
-        260,
-        200,
-        58,
-        99
+        209,
+        117,
+        55,
+        114
       ],
       "liquid_y": null,
       "fill_ratio": null,
       "confidence": 0.0,
       "recognition_paused": false,
-      "action_state": "CAMERA PAUSED",
+      "action_state": "IDLE",
       "action_error": null,
       "limit_reached": false,
-      "panel_detected": null
+      "panel_detected": true
     },
     {
       "tube_index": 3,
       "roi": [
-        352,
-        200,
+        296,
+        119,
         56,
-        97
+        113
       ],
       "liquid_y": null,
       "fill_ratio": null,
       "confidence": 0.0,
       "recognition_paused": false,
-      "action_state": "CAMERA PAUSED",
+      "action_state": "IDLE",
       "action_error": null,
       "limit_reached": false,
-      "panel_detected": null
+      "panel_detected": true
     },
     {
       "tube_index": 4,
       "roi": [
-        446,
-        200,
-        63,
-        98
+        384,
+        115,
+        57,
+        115
       ],
       "liquid_y": null,
       "fill_ratio": null,
       "confidence": 0.0,
       "recognition_paused": false,
-      "action_state": "CAMERA PAUSED",
+      "action_state": "IDLE",
       "action_error": null,
       "limit_reached": false,
-      "panel_detected": null
+      "panel_detected": true
     },
     {
       "tube_index": 5,
       "roi": [
-        546,
-        204,
-        56,
-        97
+        470,
+        118,
+        60,
+        114
       ],
       "liquid_y": null,
       "fill_ratio": null,
       "confidence": 0.0,
       "recognition_paused": false,
-      "action_state": "CAMERA PAUSED",
+      "action_state": "IDLE",
       "action_error": null,
       "limit_reached": false,
-      "panel_detected": null
+      "panel_detected": true
     }
   ]
 }
