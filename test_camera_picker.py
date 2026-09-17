@@ -15,6 +15,7 @@ from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication, QDialog
 
 from camera_picker import CameraPicker, CameraStream
+from camera_backend import auto_exposure_setting, is_auto_exposure
 
 
 class FakeCapture:
@@ -178,6 +179,38 @@ class CameraTests(unittest.TestCase):
         self.until(self.stream.isOpened)
         self.assertTrue(self.stream.set(15, -6))
         self.assertEqual(self.stream.get(15), -6)
+
+    def test_exposure_modes_use_backend_specific_values(self):
+        from vision_functions import configure_camera_exposure
+
+        self.assertEqual(auto_exposure_setting("manual", "dshow"), 0.25)
+        self.assertEqual(auto_exposure_setting("auto", "dshow"), 0.75)
+        self.assertEqual(auto_exposure_setting("manual", "v4l2"), 1.0)
+        self.assertEqual(auto_exposure_setting("auto", "v4l2"), 3.0)
+        self.assertFalse(is_auto_exposure(1.0, "v4l2"))
+        self.assertTrue(is_auto_exposure(3.0, "v4l2"))
+
+        capture = FakeCapture(0, self.factory)
+        with patch("builtins.print"):
+            configure_camera_exposure(capture, "manual", 156.0, None, "v4l2")
+        self.assertEqual(capture.properties[cv2.CAP_PROP_AUTO_EXPOSURE], 1.0)
+        self.assertEqual(capture.properties[cv2.CAP_PROP_EXPOSURE], 156.0)
+
+    def test_linux_exposure_value_is_not_clamped_to_twenty(self):
+        import gui
+
+        window = None
+        try:
+            with patch.object(gui, "CameraStream", return_value=self.stream):
+                window = gui.RuntimeGui(camera_backend="v4l2")
+                window.set_camera_exposure_handler(lambda mode, exposure: (1.0, 156.0))
+                self.assertEqual(window.exposure_value_input.value(), 156.0)
+                self.assertEqual(
+                    window.exposure_mode_selector.currentData(), "manual"
+                )
+        finally:
+            if window is not None:
+                window.close()
 
     def test_picker_thumbnail_preview_accept_and_cancel_restore(self):
         picker = CameraPicker(self.stream)

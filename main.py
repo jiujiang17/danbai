@@ -96,7 +96,9 @@ def main() -> None:
         if not capture.isOpened():
             capture.release()
             raise RuntimeError("无法打开视频源：%s" % args.source)
-        configure_camera_exposure(capture, args.auto_exposure, args.exposure, args.gain)
+        configure_camera_exposure(
+            capture, args.auto_exposure, args.exposure, args.gain, args.backend
+        )
         for _ in range(args.warmup_frames):
             ok, _ = capture.read()
             if not ok:
@@ -120,7 +122,9 @@ def main() -> None:
         if frame is None:
             capture.release()
             return
-        configure_camera_exposure(capture, args.auto_exposure, args.exposure, args.gain)
+        configure_camera_exposure(
+            capture, args.auto_exposure, args.exposure, args.gain, args.backend
+        )
     else:
         ok, frame = capture.read()
         if not ok or frame is None:
@@ -137,7 +141,9 @@ def main() -> None:
         def update_camera_exposure(
             auto_exposure: str, exposure: Optional[float]
         ) -> tuple[float, float]:
-            configure_camera_exposure(capture, auto_exposure, exposure, None)
+            configure_camera_exposure(
+                capture, auto_exposure, exposure, None, args.backend
+            )
             return (
                 float(capture.get(cv2.CAP_PROP_AUTO_EXPOSURE)),
                 float(capture.get(cv2.CAP_PROP_EXPOSURE)),

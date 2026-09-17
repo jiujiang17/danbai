@@ -6,12 +6,14 @@ import sys
 import threading
 import uuid
 import json
+import math
 from datetime import datetime
 from pathlib import Path
 from typing import Callable, Optional
 
 import cv2
 from camera_picker import CameraPicker, CameraStream
+from camera_backend import is_auto_exposure, uses_v4l2
 from arm_speed_settings import ARM_SPEED_DEFAULTS, read_arm_speeds, save_arm_speeds
 from PySide6.QtCore import QEvent, QRect, QRectF, QSize, Qt, QTimer, Signal, QVariantAnimation
 from PySide6.QtGui import QBrush, QColor, QCloseEvent, QConicalGradient, QDoubleValidator, QIcon, QImage, QIntValidator, QLinearGradient, QPainter, QPainterPath, QPalette, QPen, QPixmap
@@ -738,6 +740,7 @@ class RuntimeGui(QMainWindow):
         self._manual_joint_run_handler: Optional[Callable[[str, list[float]], object]] = None
         self._point_move_running = False
         self._camera_exposure_handler: Optional[Callable[[str, Optional[float]], tuple[float, float]]] = None
+        self.camera_backend = camera_backend
         self.camera_image: Optional[QImage] = None
         self.latest_frame = None
         self.latest_layer_frames = {0: None, 5: None}
@@ -1740,13 +1743,25 @@ class RuntimeGui(QMainWindow):
         exposure_layout.addWidget(self.exposure_mode_selector)
         exposure_layout.addWidget(QLabel("曝光值"))
         self.exposure_value_input = QDoubleSpinBox()
-        # DirectShow cameras commonly use negative exposure stops. Keep the
-        # range broad because UVC drivers do not share one fixed scale.
-        self.exposure_value_input.setRange(-20.0, 20.0)
-        self.exposure_value_input.setDecimals(1)
-        self.exposure_value_input.setSingleStep(0.1)
-        self.exposure_value_input.setValue(-6.0)
-        self.exposure_value_input.setToolTip("手动曝光值；数值范围由相机驱动决定。")
+        if uses_v4l2(self.camera_backend):
+            # V4L2 exposes the driver's positive exposure_absolute value,
+            # which is commonly much larger than DirectShow exposure stops.
+            self.exposure_value_input.setRange(1.0, 100000.0)
+            self.exposure_value_input.setDecimals(0)
+            self.exposure_value_input.setSingleStep(1.0)
+            self.exposure_value_input.setValue(156.0)
+            self.exposure_value_input.setToolTip(
+                "Linux V4L2 原生曝光值（通常为整数、每单位 100 微秒）；"
+                "实际范围由相机驱动决定。"
+            )
+        else:
+            self.exposure_value_input.setRange(-20.0, 20.0)
+            self.exposure_value_input.setDecimals(1)
+            self.exposure_value_input.setSingleStep(0.1)
+            self.exposure_value_input.setValue(-6.0)
+            self.exposure_value_input.setToolTip(
+                "手动曝光值；数值范围由相机驱动决定。"
+            )
         exposure_layout.addWidget(self.exposure_value_input)
         self.apply_exposure_button = QPushButton("应用曝光")
         self.apply_exposure_button.clicked.connect(self._apply_camera_exposure)
@@ -3181,11 +3196,23 @@ class RuntimeGui(QMainWindow):
         if self._camera_exposure_handler is None:
             return
         auto_exposure, exposure = self._camera_exposure_handler("keep", None)
+        self._show_exposure_value(exposure)
+        self.exposure_mode_selector.setCurrentIndex(
+            0 if is_auto_exposure(auto_exposure, self.camera_backend) else 1
+        )
+        self.exposure_status.setText(f"当前值：{exposure:g}")
+
+    def _show_exposure_value(self, exposure: float) -> None:
+        """Show a driver value without silently clamping it to the UI range."""
+        if not math.isfinite(exposure):
+            return
+        if exposure < self.exposure_value_input.minimum():
+            self.exposure_value_input.setMinimum(exposure)
+        if exposure > self.exposure_value_input.maximum():
+            self.exposure_value_input.setMaximum(exposure)
         self.exposure_value_input.blockSignals(True)
         self.exposure_value_input.setValue(exposure)
         self.exposure_value_input.blockSignals(False)
-        self.exposure_mode_selector.setCurrentIndex(0 if auto_exposure >= 0.5 else 1)
-        self.exposure_status.setText(f"当前值：{exposure:g}")
 
     def _apply_camera_exposure(self) -> None:
         if self._camera_exposure_handler is None:
@@ -3194,9 +3221,7 @@ class RuntimeGui(QMainWindow):
         mode = str(self.exposure_mode_selector.currentData())
         requested_exposure = self.exposure_value_input.value() if mode == "manual" else None
         auto_exposure, exposure = self._camera_exposure_handler(mode, requested_exposure)
-        self.exposure_value_input.blockSignals(True)
-        self.exposure_value_input.setValue(exposure)
-        self.exposure_value_input.blockSignals(False)
+        self._show_exposure_value(exposure)
         if mode == "manual" and requested_exposure is not None:
             if abs(exposure - requested_exposure) <= 0.11:
                 self.exposure_status.setText(

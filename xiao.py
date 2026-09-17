@@ -346,7 +346,7 @@ def board_to_real_tubepan(i: int, j: int,location: str,numble:int=1) -> list[flo
         if location == "top":
             return [x, y, origin_z_3, rx_3, ry_3, rz_3]
         elif location == "bottom":
-            return [x, y, origin_z_3 - z_step-0.007, rx_3, ry_3, rz_3]
+            return [x, y, origin_z_3 - z_step-0.022, rx_3, ry_3, rz_3]
         else:
             raise ValueError("location must be 'top' or 'bottom'")
     if numble==4:
@@ -355,7 +355,7 @@ def board_to_real_tubepan(i: int, j: int,location: str,numble:int=1) -> list[flo
         if location == "top":
             return [x, y, origin_z_4, rx_4, ry_4, rz_4]
         elif location == "bottom":
-            return [x, y, origin_z_4 - z_step-0.01, rx_4, ry_4, rz_4]
+            return [x, y, origin_z_4 - z_step-0.022, rx_4, ry_4, rz_4]
         else:
             raise ValueError("location must be 'top' or 'bottom'")
 def board_to_real_bottle(i: int, j: int, location: str) -> list[float]:
@@ -384,7 +384,7 @@ def board_to_real_tubejia_left(index: int, location: str) -> list[float]:
     x_origin, y_origin, z_origin, rx_origin, ry_origin, rz_origin = tubejia_left_base_coordinate
     x_step,y_step,z_step=0.05,0.05,0.26387
     y_inner=0.053
-    z_down=0.026
+    z_down=0.027
 
     column = (index - 1) % 5
     row = (index - 1) // 5
@@ -435,7 +435,6 @@ _bottle_reagents = {
     position: f"{index}号试剂"
     for index, position in enumerate(_bottle_position_cycle, start=1)
 }
-
 
 def next_bottle_reagent(line_number: int) -> str:
     """返回指定线路下一次将使用的试剂名称，但不推进瓶位。"""
@@ -501,7 +500,7 @@ def _run_right_line_1_5(line_number: int) -> None:
     logger.info(arm_right.rm_movel(target_pose,RIGHT_ARM_L_SPEED,0,0,1))   
     logger.info(arm_right.rm_movej([95.658,6.539,-99.615,22.372,-57.823,94.277],RIGHT_ARM_J_SPEED,0,0,1)) #过渡
     logger.info(arm_right.rm_movej([126.103,-19.533,-107.048,-9.853,-31.507,154.345],RIGHT_ARM_J_SPEED,0,0,1))#瓶口上方
-    send_modbus_rtu_data(data_hex=gun_command["首次吸液"])
+    # send_modbus_rtu_data(data_hex=gun_command["首次吸液"])
     bottle_board_x, bottle_board_y = next_bottle_position(line_number)
     logger.info(arm_right.rm_movel(board_to_real_bottle(bottle_board_x, bottle_board_y,"top"),RIGHT_ARM_L_SPEED,0,0,1))
     logger.info(arm_right.rm_movel(board_to_real_bottle(bottle_board_x, bottle_board_y,"bottom"),RIGHT_ARM_L_SPEED,0,0,1))
@@ -517,6 +516,8 @@ def _run_right_line_1_5(line_number: int) -> None:
     logger.info(arm_right.rm_movel(board_to_real_tubejia_right(line_number),RIGHT_ARM_L_SPEED,0,0,1))
     send_modbus_rtu_data(data_hex=gun_command["吐尽液体"])
     time.sleep(1)
+    logger.info(arm_right.rm_movel([board_to_real_tubejia_right(line_number)[0],board_to_real_tubejia_right(line_number)[1],board_to_real_tubejia_right(line_number)[2],-1.014,0.638,1.746],RIGHT_ARM_L_SPEED,0,0,1))
+    logger.info(arm_right.rm_movel([0.149719,0.359834,0.285105,-1.014,0.638,1.746],RIGHT_ARM_L_SPEED,0,0,1))
     logger.info(arm_right.rm_movel([0.16691,0.367901,0.352317,0.303,0.883,2.793],RIGHT_ARM_L_SPEED,0,0,1)) #过渡
     logger.info(arm_right.rm_movej([91.516,-23.486,-64.197,4.089,-56.631,115.356],RIGHT_ARM_J_SPEED,0,0,1)) #垃圾桶上方
     logger.info(arm_right.rm_movel(lijitong_base_coordinate,RIGHT_ARM_L_SPEED,0,0,1)) #垃圾桶上方
@@ -551,7 +552,7 @@ def _run_right_line_6_10(line_number: int) -> None:
     logger.info(arm_right.rm_movel(target_pose,RIGHT_ARM_L_SPEED,0,0,1))   
     logger.info(arm_right.rm_movej([95.658,6.539,-99.615,22.372,-57.823,94.277],RIGHT_ARM_J_SPEED,0,0,1)) #过渡
     logger.info(arm_right.rm_movej([126.103,-19.533,-107.048,-9.853,-31.507,154.345],RIGHT_ARM_J_SPEED,0,0,1))#瓶口上方
-    send_modbus_rtu_data(data_hex=gun_command["首次吸液"])
+    # send_modbus_rtu_data(data_hex=gun_command["首次吸液"])
     bottle_board_x, bottle_board_y = next_bottle_position(line_number)
     logger.info(arm_right.rm_movel(board_to_real_bottle(bottle_board_x, bottle_board_y,"top"),RIGHT_ARM_L_SPEED,0,0,1))
     logger.info(arm_right.rm_movel(board_to_real_bottle(bottle_board_x, bottle_board_y,"bottom"),RIGHT_ARM_L_SPEED,0,0,1))
@@ -566,6 +567,12 @@ def _run_right_line_6_10(line_number: int) -> None:
     logger.info(arm_right.rm_movel(board_to_real_tubejia_right(line_number),RIGHT_ARM_L_SPEED,0,0,1))
     send_modbus_rtu_data(data_hex=gun_command["吐尽液体"])
     time.sleep(1)
+    # logger.info(arm_right.rm_movel([board_to_real_tubejia_right(line_number)[0],
+    #                                 board_to_real_tubejia_right(line_number)[1]-0.02,board_to_real_tubejia_right(line_number)[2],board_to_real_tubejia_right(line_number)[3],board_to_real_tubejia_right(line_number)[4],board_to_real_tubejia_right(line_number)[5]],RIGHT_ARM_L_SPEED,0,0,1))
+    # logger.info(arm_right.rm_movel([board_to_real_tubejia_right(line_number)[0],
+    #                                 board_to_real_tubejia_right(line_number)[1]-0.02,board_to_real_tubejia_right(line_number)[2],-0.236,0.932,-3.134],RIGHT_ARM_L_SPEED,0,0,1))
+    # logger.info(arm_right.rm_movel([0.296178,0.299269,0.055153,-0.236,0.931,-3.134],RIGHT_ARM_L_SPEED,0,0,1)) #过渡
+    logger.info(arm_right.rm_movel([0.047496,0.274008,0.082305,0.304,0.884,2.793],RIGHT_ARM_L_SPEED,0,0,1)) #过渡
     logger.info(arm_right.rm_movel([0.203009,0.319274,0.053163,-0.205,0.912,2.615],RIGHT_ARM_L_SPEED,0,0,1)) #过渡
     logger.info(arm_right.rm_movej([102.194,-28.593,-54.911,-4.472,-61.629,130.532],RIGHT_ARM_J_SPEED,0,0,1)) #垃圾桶上方
     logger.info(arm_right.rm_movel(lijitong_base_coordinate,RIGHT_ARM_L_SPEED,0,0,1)) #垃圾桶上方
@@ -733,10 +740,15 @@ if __name__ == "__main__":
         # logger.info(f"到达取试管入口{arm_left.rm_movej([134.324,-19.217,93.518,97.961,123.523,-166.53], 20, 0, 0, 1)}" )
         # logger.info(f"{arm_left.rm_movel([board_to_real_tubepan(tubepan_column, 0, "top", 3)[0], board_to_real_tubepan(tubepan_column, 0, "top", 3)[1]-0.032,
         #                                        board_to_real_tubepan(tubepan_column, 0, "top", 3)[2],3.052,1.43,1.489], 20, 0, 0, 1)}" )
-        logger.info(arm_right.rm_movel(board_to_real_qingtou(0,0,"middle"), 20, 0, 0, 1))
+        # logger.info(arm_right.rm_movel(board_to_real_qingtou(0,0,"middle"), 20, 0, 0, 1))
         # logger.info(arm_right.rm_movel(board_to_real_bottle(0,0,"top"), 20, 0, 0, 1))
-        # line_11()
+        # line_12()
         # logger.info(f"到达试管放置位出口{arm_left.rm_movel(board_to_real_tubepan(0,0, "bottom", 4), 20, 0, 0, 1)}")
+        send_modbus_rtu_data(data_hex=gun_command["夹爪初始化"])
+        time.sleep(1)
+        send_modbus_rtu_data(data_hex=gun_command["夹取"])
+        time.sleep(1)
+        send_modbus_rtu_data(data_hex=gun_command["电机复位"])
         pass
     finally:
         arm_right.rm_delete_robot_arm()

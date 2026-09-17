@@ -24,7 +24,7 @@ from typing import Callable, Optional, Tuple, Union
 
 import cv2
 import numpy as np
-from camera_backend import capture_backends
+from camera_backend import auto_exposure_setting, capture_backends
 
 MAX_TUBES = 10
 COLORS = ((0, 255, 0), (255, 255, 0), (255, 0, 255), (0, 165, 255), (0, 128, 255))
@@ -221,16 +221,19 @@ def configure_camera_exposure(
     auto_exposure: str,
     exposure: Optional[float],
     gain: Optional[float],
+    backend_name: str = "auto",
 ) -> None:
     """设置 UVC 相机曝光参数，并打印驱动实际返回值。
 
-    Windows DirectShow 常用 0.75 表示自动曝光、0.25 表示手动曝光；不同厂商对曝光数值刻度
-    不完全一致，因此读取回传值仅用于确认控制请求是否被驱动接受。通常曝光值越小，画面越暗。
+    Windows DirectShow 常用 0.75 表示自动曝光、0.25 表示手动曝光；Linux V4L2
+    通常使用 3 和 1。不同厂商对曝光数值刻度不完全一致，因此读取回传值仅用于确认
+    控制请求是否被驱动接受。通常曝光值越小，画面越暗。
     """
-    if auto_exposure == "manual":
-        capture.set(cv2.CAP_PROP_AUTO_EXPOSURE, 0.25)
-    elif auto_exposure == "auto":
-        capture.set(cv2.CAP_PROP_AUTO_EXPOSURE, 0.75)
+    if auto_exposure in ("manual", "auto"):
+        capture.set(
+            cv2.CAP_PROP_AUTO_EXPOSURE,
+            auto_exposure_setting(auto_exposure, backend_name),
+        )
 
     if exposure is not None:
         capture.set(cv2.CAP_PROP_EXPOSURE, exposure)
