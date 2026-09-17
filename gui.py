@@ -15,6 +15,11 @@ import cv2
 from camera_picker import CameraPicker, CameraStream
 from camera_backend import is_auto_exposure, uses_v4l2
 from arm_speed_settings import ARM_SPEED_DEFAULTS, read_arm_speeds, save_arm_speeds
+from detection_settings import (
+    DETECTION_SETTINGS_PATH,
+    SECONDARY_ASPIRATION_DEFAULT_ML,
+    SECONDARY_ASPIRATION_MAX_ML,
+)
 from PySide6.QtCore import QEvent, QRect, QRectF, QSize, Qt, QTimer, Signal, QVariantAnimation
 from PySide6.QtGui import QBrush, QColor, QCloseEvent, QConicalGradient, QDoubleValidator, QIcon, QImage, QIntValidator, QLinearGradient, QPainter, QPainterPath, QPalette, QPen, QPixmap
 from PySide6.QtWidgets import (
@@ -60,7 +65,6 @@ COORDINATE_ARCHIVE_DIRECTORY = COORDINATE_JSON_PATH.parent / "archives"
 COORDINATE_HISTORY_PATH = COORDINATE_JSON_PATH.parent / "coordinate_history.json"
 REAGENT_CONFIG_PATH = Path(__file__).resolve().parent / "vision_json" / "reagents.json"
 REAGENT_ADDITION_HISTORY_PATH = Path(__file__).resolve().parent / "log" / "reagent_addition_history.json"
-DETECTION_SETTINGS_PATH = Path(__file__).resolve().parent / "vision_json" / "detection_settings.json"
 TUBE_SHELL_PATH = Path(__file__).resolve().parent / "assets" / "generated_tube_shell.png"
 LIQUID_SURFACE_SPRITE_PATH = Path(__file__).resolve().parent / "assets" / "generated_liquid_surface_sprite.png"
 REAGENT_POSITIONS = ((0, 0), (0, 1), (0, 2), (1, 0), (1, 1), (1, 2), (1, 3))
@@ -733,6 +737,7 @@ class RuntimeGui(QMainWindow):
         self.low_level_duration_seconds = 1.0
         self.left_arm_queue_delay_seconds = 0.0
         self.liquid_level_limit = 0.30
+        self.secondary_aspiration_ml = SECONDARY_ASPIRATION_DEFAULT_ML
         self._load_detection_settings()
         self._robot_pause_handler = None
         self._run_reset_handler = None
@@ -829,6 +834,7 @@ class RuntimeGui(QMainWindow):
             layer_seconds = float(payload.get("layer_switch_duration_seconds", self.layer_switch_duration_seconds))
             low_seconds = float(payload.get("low_level_duration_seconds", self.low_level_duration_seconds))
             left_arm_delay = float(payload.get("left_arm_queue_delay_seconds", self.left_arm_queue_delay_seconds))
+            secondary_aspiration_ml = payload.get("secondary_aspiration_ml", self.secondary_aspiration_ml)
             if 0.01 <= limit <= 0.99:
                 self.liquid_level_limit = limit
             if 1.0 <= layer_seconds <= 3600.0:
@@ -837,6 +843,11 @@ class RuntimeGui(QMainWindow):
                 self.low_level_duration_seconds = low_seconds
             if 0.0 <= left_arm_delay <= 3600.0:
                 self.left_arm_queue_delay_seconds = left_arm_delay
+            if (
+                type(secondary_aspiration_ml) is int
+                and 1 <= secondary_aspiration_ml <= SECONDARY_ASPIRATION_MAX_ML
+            ):
+                self.secondary_aspiration_ml = secondary_aspiration_ml
         except (OSError, TypeError, ValueError):
             # A malformed local preferences file must never prevent the
             # monitoring UI from starting with its safe defaults.
@@ -849,6 +860,7 @@ class RuntimeGui(QMainWindow):
             "layer_switch_duration_seconds": self.layer_switch_duration_seconds,
             "low_level_duration_seconds": self.low_level_duration_seconds,
             "left_arm_queue_delay_seconds": self.left_arm_queue_delay_seconds,
+            "secondary_aspiration_ml": self.secondary_aspiration_ml,
         }
         try:
             DETECTION_SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -1189,6 +1201,23 @@ class RuntimeGui(QMainWindow):
         left_arm_delay_row.addWidget(QLabel("加入队列后到时才发送左臂动作"))
         left_arm_delay_row.addStretch()
         settings_layout.addLayout(left_arm_delay_row)
+
+        aspiration_row = QHBoxLayout()
+        aspiration_row.addWidget(QLabel("右臂目标加液量"))
+        self.secondary_aspiration_selector = QComboBox()
+        self.secondary_aspiration_selector.addItems(
+            [f"{volume} ml" for volume in range(1, SECONDARY_ASPIRATION_MAX_ML + 1)]
+        )
+        self.secondary_aspiration_selector.setCurrentIndex(self.secondary_aspiration_ml - 1)
+        self.secondary_aspiration_selector.setFixedWidth(92)
+        self.secondary_aspiration_selector.setToolTip(
+            "选择 1～10 ml；单轮最多吸取 4 ml，超过 4 ml 会自动分轮完成"
+        )
+        self.secondary_aspiration_selector.currentIndexChanged.connect(self._apply_secondary_aspiration_ml)
+        aspiration_row.addWidget(self.secondary_aspiration_selector)
+        aspiration_row.addWidget(QLabel("保存后从下一条右臂线路生效"))
+        aspiration_row.addStretch()
+        settings_layout.addLayout(aspiration_row)
 
         speed_group = QGroupBox("机械臂运动速度")
         speed_layout = QGridLayout(speed_group)
@@ -2144,7 +2173,7 @@ class RuntimeGui(QMainWindow):
     def _run_coordinate_row(self, row: int) -> None:
         """Run the selected Cartesian pose on the arm assigned to this point."""
         if self._manual_point_run_handler is None:
-            QMessageBox.warning(self, "运行不可用", "机械臂运行接口尚未连接。请使用 real 模式启动 main.py。")
+            QMessageBox.warning(self, "运行不可用", "机械臂运行接口尚未初始化。请通过 main.py 的 real 模式启动。")
             return
         if not self.scheduling_paused:
             QMessageBox.warning(self, "请先暂停", "请先点击“暂停”，确认自动任务已停止后再手动运行点位。")
@@ -2188,7 +2217,7 @@ class RuntimeGui(QMainWindow):
     def _run_joint_row(self, row: int) -> None:
         """Run the selected joint pose on the arm assigned to this point."""
         if self._manual_joint_run_handler is None:
-            QMessageBox.warning(self, "运行不可用", "机械臂运行接口尚未连接。请使用 real 模式启动 main.py。")
+            QMessageBox.warning(self, "运行不可用", "机械臂运行接口尚未初始化。请通过 main.py 的 real 模式启动。")
             return
         if not self.scheduling_paused:
             QMessageBox.warning(self, "请先暂停", "请先点击“暂停”，确认自动任务已停止后再手动运行关节点位。")
@@ -3029,6 +3058,9 @@ class RuntimeGui(QMainWindow):
             self.app.processEvents()
 
     def toggle_pause(self) -> None:
+        if self._point_move_running:
+            QMessageBox.warning(self, "手动运行中", "请等待手动点位运行完成后再启动自动任务。")
+            return
         if (
             self.scheduling_paused
             and self.layer_run_mode == "dual"
@@ -3162,6 +3194,12 @@ class RuntimeGui(QMainWindow):
         self.left_arm_queue_delay_seconds = seconds
         self._save_detection_settings()
         self._show_toast(f"左臂入队等待已设为 {seconds:g} 秒")
+
+    def _apply_secondary_aspiration_ml(self, index: int) -> None:
+        """Persist the number of 1 ml aspiration commands for the next right-arm line."""
+        self.secondary_aspiration_ml = index + 1
+        self._save_detection_settings()
+        self._show_toast(f"右臂目标加液量已设为 {self.secondary_aspiration_ml} ml")
 
     def _set_layer_run_mode(self, mode_id: int) -> None:
         self.layer_run_mode = "single" if mode_id == 0 else "dual"

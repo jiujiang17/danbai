@@ -18988,3 +18988,11 @@
 2026-09-16 15:41:22 | INFO     | __main__ | 准备发送数据: 3E 30 31 47 36 31 35 38
 2026-09-16 15:41:22 | INFO     | __main__ | 成功发送 8 字节数据
 2026-09-16 15:41:23 | INFO     | __main__ | 串口 /dev/ttyUSB2 已关闭
+2026-09-17 16:13:25 | INFO     | __main__ | -1
+2026-09-17 16:13:25 | INFO     | __main__ | 串口错误: could not open port 'COM7': FileNotFoundError(2, '系统找不到指定的文件。', None, 2)
+2026-09-17 16:13:26 | INFO     | __main__ | 串口错误: could not open port 'COM7': FileNotFoundError(2, '系统找不到指定的文件。', None, 2)
+2026-09-17 16:13:27 | INFO     | __main__ | 串口错误: could not open port 'COM7': FileNotFoundError(2, '系统找不到指定的文件。', None, 2)
+2026-09-17 17:31:15 | INFO     | __main__ | 2
+2026-09-17 17:31:15 | INFO     | __main__ | 串口错误: could not open port 'COM7': FileNotFoundError(2, '系统找不到指定的文件。', None, 2)
+2026-09-17 17:31:16 | INFO     | __main__ | 串口错误: could not open port 'COM7': FileNotFoundError(2, '系统找不到指定的文件。', None, 2)
+2026-09-17 17:31:17 | INFO     | __main__ | 串口错误: could not open port 'COM7': FileNotFoundError(2, '系统找不到指定的文件。', None, 2)

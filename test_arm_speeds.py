@@ -14,8 +14,8 @@ TREE = ast.parse(SOURCE)
 ROUTINES = {
     "_run_left_line_1_5": (11, "left", 39),
     "_run_left_line_6_10": (16, "left", 38),
-    "_run_right_line_1_5": (1, "right", 18),
-    "_run_right_line_6_10": (6, "right", 17),
+    "_run_right_line_1_5": (1, "right", 20),
+    "_run_right_line_6_10": (6, "right", 18),
 }
 
 
@@ -50,6 +50,7 @@ class ArmSpeedTests(unittest.TestCase):
                 namespace = {"read_arm_speeds": settings.read_arm_speeds}
                 namespace.update(arm_left=Mock(), arm_right=Mock(), logger=Mock(), time=Mock(),
                                  refresh_applied_ui_coordinates=Mock(), send_modbus_rtu_data=Mock(),
+                                 read_secondary_aspiration_ml=Mock(return_value=3),
                                  gun_command=Mock(), lijitong_base_coordinate=[0] * 6)
                 # Build the command dictionary from the actual routine's keys.
                 fn = next(n for n in TREE.body if isinstance(n, ast.FunctionDef) and n.name == name)
