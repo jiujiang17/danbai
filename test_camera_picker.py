@@ -259,6 +259,58 @@ class CameraTests(unittest.TestCase):
         finally:
             os.chdir(old_cwd)
 
+    def test_real_manual_point_handler_does_not_wait_for_camera(self):
+        import gui
+        import main
+        from unittest.mock import Mock
+
+        windows = []
+        errors = []
+        original_gui = gui.RuntimeGui
+        robot_module = Mock()
+        robot_module.arm_right = Mock()
+        robot_module.arm_left = Mock()
+        actions = tuple(Mock() for _ in range(20))
+
+        def build(**kwargs):
+            window = original_gui(**kwargs)
+            window.choose_camera = lambda: None
+
+            def run_before_camera():
+                try:
+                    self.assertIsNotNone(window._manual_point_run_handler)
+                    window._manual_point_run_handler("枪头盘", [1.0] * 6)
+                except Exception as error:
+                    errors.append(error)
+                window.close()
+
+            QTimer.singleShot(50, run_before_camera)
+            windows.append(window)
+            return window
+
+        old_cwd = os.getcwd()
+        try:
+            with tempfile.TemporaryDirectory() as directory:
+                os.chdir(directory)
+                with patch.object(gui, "CameraStream", lambda backend: self.stream), \
+                     patch.object(gui, "RuntimeGui", build), \
+                     patch("sys.argv", ["main.py", "--warmup-frames", "0"]), \
+                     patch.object(main, "load_xiao_line_functions", return_value=(robot_module, actions)) as loader:
+                    main.main()
+                    self.assertEqual(errors, [])
+                    loader.assert_called_once_with()
+                    robot_module.run_ui_coordinate_point.assert_called_once_with("枪头盘", [1.0] * 6)
+                    self.assertEqual(
+                        robot_module.set_robot_command_paused.call_args_list,
+                        [unittest.mock.call(False), unittest.mock.call(True)],
+                    )
+                    robot_module.arm_right.rm_delete_robot_arm.assert_called_once_with()
+                    robot_module.arm_left.rm_delete_robot_arm.assert_called_once_with()
+                    self.assertTrue(windows[0].closed)
+                os.chdir(old_cwd)
+        finally:
+            os.chdir(old_cwd)
+
     def test_runtime_camera_parameters_picker_callback_and_cleanup(self):
         import gui
 

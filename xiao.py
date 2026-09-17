@@ -7,6 +7,7 @@ import threading
 import time
 from pathlib import Path
 from arm_speed_settings import read_arm_speeds
+from detection_settings import read_secondary_aspiration_ml
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.DEBUG)
@@ -488,6 +489,7 @@ def _run_right_line_1_5(line_number: int) -> None:
     speeds = read_arm_speeds()
     RIGHT_ARM_L_SPEED = speeds["RIGHT_ARM_L_SPEED"]
     RIGHT_ARM_J_SPEED = speeds["RIGHT_ARM_J_SPEED"]
+    target_liquid_ml = read_secondary_aspiration_ml()
     refresh_applied_ui_coordinates()
     send_modbus_rtu_data(data_hex=gun_command["电机复位"])
     logger.info(arm_right.rm_movej([67.946,11.432,-102.089,19.168,-55.321,90.293],RIGHT_ARM_J_SPEED,0,0,1))
@@ -502,25 +504,46 @@ def _run_right_line_1_5(line_number: int) -> None:
     logger.info(arm_right.rm_movej([126.103,-19.533,-107.048,-9.853,-31.507,154.345],RIGHT_ARM_J_SPEED,0,0,1))#瓶口上方
     # send_modbus_rtu_data(data_hex=gun_command["首次吸液"])
     bottle_board_x, bottle_board_y = next_bottle_position(line_number)
-    logger.info(arm_right.rm_movel(board_to_real_bottle(bottle_board_x, bottle_board_y,"top"),RIGHT_ARM_L_SPEED,0,0,1))
-    logger.info(arm_right.rm_movel(board_to_real_bottle(bottle_board_x, bottle_board_y,"bottom"),RIGHT_ARM_L_SPEED,0,0,1))
-    for _ in range(3):
-        send_modbus_rtu_data(data_hex=gun_command["二次吸液1ml"])
-        time.sleep(1.5)  # 等待本次吸液完成
-    logger.info(arm_right.rm_movel(board_to_real_bottle(bottle_board_x, bottle_board_y,"top"),RIGHT_ARM_L_SPEED,0,0,1))
-    send_modbus_rtu_data(data_hex=gun_command["二次吸液1ml"])
-    logger.info(arm_right.rm_movej([126.103,-19.533,-107.048,-9.853,-31.507,154.345],RIGHT_ARM_J_SPEED,0,0,1))
-    logger.info(arm_right.rm_movej([118.63,-19.441,-132.183,-36.886,-0.657,142.539],RIGHT_ARM_J_SPEED,0,0,1))  
-    logger.info(arm_right.rm_movej([80.663,-61.96,-131.187,-51.065,61.404,124.961],RIGHT_ARM_J_SPEED,0,0,1)) #tubeji_right一层前面
-    logger.info(arm_right.rm_movel([0.057387,0.283218,0.357271,0.304,0.884,2.794],RIGHT_ARM_L_SPEED,0,0,1))  #tubeji_right二层前面
-    logger.info(arm_right.rm_movel(board_to_real_tubejia_right(line_number),RIGHT_ARM_L_SPEED,0,0,1))
-    send_modbus_rtu_data(data_hex=gun_command["吐尽液体"])
-    time.sleep(1)
-    logger.info(arm_right.rm_movel([board_to_real_tubejia_right(line_number)[0],board_to_real_tubejia_right(line_number)[1],board_to_real_tubejia_right(line_number)[2],-1.014,0.638,1.746],RIGHT_ARM_L_SPEED,0,0,1))
-    logger.info(arm_right.rm_movel([0.149719,0.359834,0.285105,-1.014,0.638,1.746],RIGHT_ARM_L_SPEED,0,0,1))
-    logger.info(arm_right.rm_movel([0.16691,0.367901,0.352317,0.303,0.883,2.793],RIGHT_ARM_L_SPEED,0,0,1)) #过渡
-    logger.info(arm_right.rm_movej([91.516,-23.486,-64.197,4.089,-56.631,115.356],RIGHT_ARM_J_SPEED,0,0,1)) #垃圾桶上方
-    logger.info(arm_right.rm_movel(lijitong_base_coordinate,RIGHT_ARM_L_SPEED,0,0,1)) #垃圾桶上方
+    remaining_liquid_ml = target_liquid_ml
+    while remaining_liquid_ml > 0:
+        batch_liquid_ml = min(remaining_liquid_ml, 4)
+        logger.info(
+            "右臂线路 %s：目标加液 %s ml，本轮从同一瓶位吸液 %s ml",
+            line_number,
+            target_liquid_ml,
+            batch_liquid_ml,
+        )
+        logger.info(arm_right.rm_movel(board_to_real_bottle(bottle_board_x, bottle_board_y,"top"),RIGHT_ARM_L_SPEED,0,0,1))
+        logger.info(arm_right.rm_movel(board_to_real_bottle(bottle_board_x, bottle_board_y,"bottom"),RIGHT_ARM_L_SPEED,0,0,1))
+        for _ in range(batch_liquid_ml):
+            send_modbus_rtu_data(data_hex=gun_command["二次吸液1ml"])
+            time.sleep(1.5)  # 每次从瓶内吸取 1 ml 液体
+        logger.info(arm_right.rm_movel(board_to_real_bottle(bottle_board_x, bottle_board_y,"top"),RIGHT_ARM_L_SPEED,0,0,1))
+        send_modbus_rtu_data(data_hex=gun_command["二次吸液1ml"])  # 抬离液面后吸入空气，不计入加液量
+        logger.info(arm_right.rm_movej([126.103,-19.533,-107.048,-9.853,-31.507,154.345],RIGHT_ARM_J_SPEED,0,0,1))
+        logger.info(arm_right.rm_movej([118.63,-19.441,-132.183,-36.886,-0.657,142.539],RIGHT_ARM_J_SPEED,0,0,1))
+        logger.info(arm_right.rm_movej([80.663,-61.96,-131.187,-51.065,61.404,124.961],RIGHT_ARM_J_SPEED,0,0,1)) #tubeji_right一层前面
+        logger.info(arm_right.rm_movel([0.057387,0.283218,0.357271,0.304,0.884,2.794],RIGHT_ARM_L_SPEED,0,0,1))  #tubeji_right二层前面
+        tube_target = board_to_real_tubejia_right(line_number)
+        logger.info(arm_right.rm_movel(tube_target,RIGHT_ARM_L_SPEED,0,0,1))
+        send_modbus_rtu_data(data_hex=gun_command["吐尽液体"])
+        time.sleep(1)
+        remaining_liquid_ml -= batch_liquid_ml
+        logger.info(
+            "右臂线路 %s：本轮已加液 %s ml，剩余 %s ml",
+            line_number,
+            batch_liquid_ml,
+            remaining_liquid_ml,
+        )
+        logger.info(arm_right.rm_movel([tube_target[0],tube_target[1],tube_target[2],-1.014,0.638,1.746],RIGHT_ARM_L_SPEED,0,0,1))
+        logger.info(arm_right.rm_movel([0.149719,0.359834,0.285105,-1.014,0.638,1.746],RIGHT_ARM_L_SPEED,0,0,1))
+        logger.info(arm_right.rm_movel([0.16691,0.367901,0.352317,0.303,0.883,2.793],RIGHT_ARM_L_SPEED,0,0,1)) #过渡
+        logger.info(arm_right.rm_movej([91.516,-23.486,-64.197,4.089,-56.631,115.356],RIGHT_ARM_J_SPEED,0,0,1)) #垃圾桶上方
+        logger.info(arm_right.rm_movel(lijitong_base_coordinate,RIGHT_ARM_L_SPEED,0,0,1)) #垃圾桶上方
+        if remaining_liquid_ml > 0:
+            logger.info("右臂线路 %s：目标量未完成，从垃圾桶上方返回原瓶位继续吸液", line_number)
+            logger.info(arm_right.rm_movej([95.658,6.539,-99.615,22.372,-57.823,94.277],RIGHT_ARM_J_SPEED,0,0,1)) #过渡
+            logger.info(arm_right.rm_movej([126.103,-19.533,-107.048,-9.853,-31.507,154.345],RIGHT_ARM_J_SPEED,0,0,1))#瓶口上方
     send_modbus_rtu_data(data_hex=gun_command["退枪头"]) 
     time.sleep(1.5)
     logger.info(arm_right.rm_movej([67.946,11.432,-102.089,19.168,-55.321,90.293],RIGHT_ARM_J_SPEED,0,0,1)) #过渡

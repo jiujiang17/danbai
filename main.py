@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import threading
 import time
 from pathlib import Path
 from typing import Optional
@@ -105,6 +106,55 @@ def main() -> None:
                 capture.release()
                 raise RuntimeError("相机预热阶段读取失败")
 
+    # Manual point movement is a robot concern, not a camera concern.  Bind
+    # these callbacks as soon as the GUI exists and connect the real arms only
+    # when a manual or automatic action first needs them.
+    xiao_module = None
+    all_actions = None
+    worker = None
+    robot_load_lock = threading.Lock()
+
+    def ensure_real_robot_runtime():
+        nonlocal xiao_module, all_actions
+        with robot_load_lock:
+            if xiao_module is None:
+                xiao_module, all_actions = load_xiao_line_functions()
+        return xiao_module, all_actions
+
+    def release_robot_arms() -> None:
+        """Release robot connections that were opened by manual or automatic use."""
+        if xiao_module is None:
+            return
+        released: set[int] = set()
+        for attribute in ("arm_right", "arm_left", "arm"):
+            robot_arm = getattr(xiao_module, attribute, None)
+            if robot_arm is None or id(robot_arm) in released:
+                continue
+            released.add(id(robot_arm))
+            robot_arm.rm_delete_robot_arm()
+
+    if runtime_gui is not None and args.arm_mode == "real":
+        def run_manual_robot_action(method_name: str, point_name: str, values: list[float]):
+            if worker is not None and worker.pair_active():
+                raise RuntimeError("仍有试管任务正在执行或等待执行，请等待其完成后再运行点位。")
+            module, _ = ensure_real_robot_runtime()
+            # Automatic dispatch remains paused, but a confirmed manual point
+            # must be allowed through xiao.py's per-command pause gate.
+            module.set_robot_command_paused(False)
+            try:
+                return getattr(module, method_name)(point_name, values)
+            finally:
+                module.set_robot_command_paused(runtime_gui.scheduling_paused)
+
+        def run_manual_coordinate_point(point_name: str, pose: list[float]):
+            return run_manual_robot_action("run_ui_coordinate_point", point_name, pose)
+
+        def run_manual_joint_point(point_name: str, joints: list[float]):
+            return run_manual_robot_action("run_ui_joint_point", point_name, joints)
+
+        runtime_gui.set_manual_point_run_handler(run_manual_coordinate_point)
+        runtime_gui.set_manual_joint_run_handler(run_manual_joint_point)
+
     def wait_for_camera():
         """Keep the window usable while disconnected or opening a camera."""
         while runtime_gui is not None and not runtime_gui.closed:
@@ -121,6 +171,7 @@ def main() -> None:
         frame = wait_for_camera()
         if frame is None:
             capture.release()
+            release_robot_arms()
             return
         configure_camera_exposure(
             capture, args.auto_exposure, args.exposure, args.gain, args.backend
@@ -164,6 +215,7 @@ def main() -> None:
                 runtime_gui.update_runtime(frame, "请在试管框选页完成上层或下层框选")
             if runtime_gui.closed:
                 capture.release()
+                release_robot_arms()
                 return
             saved_rois = dict(runtime_gui.tube_rois)
             saved_panel_rois = dict(runtime_gui.tube_panel_rois)
@@ -201,24 +253,11 @@ def main() -> None:
     else:
         print("首帧背光板已识别，四根试管已完成相对板标定。", flush=True)
 
-    xiao_module = None
     if args.arm_mode == "virtual":
         all_actions = load_virtual_line_functions()
         print("Virtual arm mode enabled: robot and Modbus hardware will not be accessed.", flush=True)
     else:
-        xiao_module, all_actions = load_xiao_line_functions()
-
-    def release_robot_arms() -> None:
-        """Release the robot connections exposed by the current xiao.py module."""
-        if xiao_module is None:
-            return
-        released: set[int] = set()
-        for attribute in ("arm_right", "arm_left", "arm"):
-            robot_arm = getattr(xiao_module, attribute, None)
-            if robot_arm is None or id(robot_arm) in released:
-                continue
-            released.add(id(robot_arm))
-            robot_arm.rm_delete_robot_arm()
+        xiao_module, all_actions = ensure_real_robot_runtime()
 
     def refresh_frame_after_camera_move() -> None:
         """Discard stale pre-move frames before running vision at a new camera pose."""
@@ -258,19 +297,6 @@ def main() -> None:
     )
     if runtime_gui is not None:
         runtime_gui.set_robot_pause_handler(worker.set_paused)
-        if xiao_module is not None:
-            def run_manual_coordinate_point(point_name: str, pose: list[float]):
-                if worker.pair_active():
-                    raise RuntimeError("仍有试管任务正在执行或等待执行，请等待其完成后再运行点位。")
-                return xiao_module.run_ui_coordinate_point(point_name, pose)
-
-            def run_manual_joint_point(point_name: str, joints: list[float]):
-                if worker.pair_active():
-                    raise RuntimeError("仍有试管任务正在执行或等待执行，请等待其完成后再运行关节点位。")
-                return xiao_module.run_ui_joint_point(point_name, joints)
-
-            runtime_gui.set_manual_point_run_handler(run_manual_coordinate_point)
-            runtime_gui.set_manual_joint_run_handler(run_manual_joint_point)
     print(
         "已选择 %d 根试管，并按从左到右映射到 line_1 至 line_%d；液位不足时先执行对应左臂线，再执行右臂线。"
         % (len(rois), len(rois)),
