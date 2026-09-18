@@ -24,7 +24,7 @@ from PySide6.QtCore import QEvent, QRect, QRectF, QSize, Qt, QTimer, Signal, QVa
 from PySide6.QtGui import QBrush, QColor, QCloseEvent, QConicalGradient, QDoubleValidator, QIcon, QImage, QIntValidator, QLinearGradient, QPainter, QPainterPath, QPalette, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QButtonGroup, QComboBox, QDialog, QGroupBox, QHBoxLayout, QLabel,
-    QFrame, QLineEdit, QMainWindow, QMessageBox, QPushButton, QSplitter,
+    QFrame, QLineEdit, QMainWindow, QMessageBox, QPushButton, QScrollArea, QSplitter,
     QListWidget, QListWidgetItem, QStackedWidget, QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget,
     QGridLayout, QSizePolicy, QInputDialog, QTreeWidget, QTreeWidgetItem, QHeaderView,
     QDoubleSpinBox, QSpinBox,
@@ -78,8 +78,8 @@ QLabel#eyebrow { color: #64748B; font-size: 12px; font-weight: 600; }
 QLabel#pageTitle { color: #10233F; font-size: 24px; font-weight: 700; }
 QLabel#cardTitle { color: #172B4D; font-size: 16px; font-weight: 700; }
 QLabel#muted, QLabel#tubeState { color: #718096; }
-QFrame#tubeItem QLabel#muted { color: #475569; font-size: 13px; font-weight: 500; }
-QFrame#tubeItem QLabel#tubeState { color: #334155; font-size: 13px; font-weight: 600; }
+QFrame#tubeItem QLabel#muted { color: #475569; font-weight: 500; }
+QFrame#tubeItem QLabel#tubeState { color: #334155; font-weight: 600; }
 QLabel#statusPill { background: #E8F7EF; color: #16834B; border-radius: 12px; padding: 5px 10px; font-weight: 700; }
 QLabel#cameraHint { color: #D8E2F2; font-size: 16px; font-weight: 700; }
 QLabel#cameraSubHint { color: #91A4C1; }
@@ -98,7 +98,7 @@ QToolButton#recordArchiveButton:hover { border-color: #2563EB; background: #DBEA
 QToolButton#recordHistoryButton { background: #F8FAFC; border: 1px solid #CBD5E1; border-radius: 6px; color: #334155; padding: 1px 5px; font-size: 12px; font-weight: 700; }
 QToolButton#recordHistoryButton:hover { border-color: #7C3AED; background: #F5F3FF; color: #6D28D9; }
 QFrame#tubeItem:hover { border: 1px solid #93B4F8; background: #F7FAFF; }
-QLabel#tubeNumber { color: #2563EB; font-size: 15px; font-weight: 700; }
+QLabel#tubeNumber { color: #2563EB; font-weight: 700; }
 QFrame#reagentRack { background: #EEF4FF; border: 1px solid #C9D9F4; border-radius: 18px; }
 QFrame#reagentSlot { background: #FFFFFF; border: 2px solid #93B4F8; border-radius: 42px; }
 QFrame#reagentSlot:hover { background: #F7FAFF; border-color: #2563EB; }
@@ -226,7 +226,7 @@ class LiquidTubeIndicator(QWidget):
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
-        self.setFixedSize(54, 94)
+        self.set_display_size(54, 94)
         self._display_ratio = 0.0
         self._target_ratio: Optional[float] = None
         self._animation = QVariantAnimation(self)
@@ -237,6 +237,10 @@ class LiquidTubeIndicator(QWidget):
         self._surface_timer.setInterval(170)
         self._surface_timer.timeout.connect(self._advance_surface_frame)
         self._surface_timer.start()
+
+    def set_display_size(self, width: int, height: int) -> None:
+        """Resize the indicator while preserving its reference proportions."""
+        self.setFixedSize(width, height)
 
     def set_fill_ratio(self, ratio: Optional[float]) -> None:
         """Animate the drawn fill height to the latest reliable measurement."""
@@ -286,18 +290,25 @@ class LiquidTubeIndicator(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         shell = self._reference_shell()
         shell_rect = QRectF(0, 0, self.width(), self.height())
+        scale_x = self.width() / 54.0
+        scale_y = self.height() / 94.0
+        side = 16.0 * scale_x
+        tube_top = 20.0 * scale_y
+        tube_bottom = self.height() - 15.0 * scale_y
+        rounded_bottom = self.height() - 8.0 * scale_y
         # This inner path follows the straight body and U-shaped base in the
         # supplied shell image.  Water is clipped so it never appears outside.
         inner_path = QPainterPath()
-        inner_path.moveTo(16.0, 20.0)
-        inner_path.lineTo(16.0, self.height() - 15.0)
-        inner_path.quadTo(16.0, self.height() - 8.0, self.width() / 2.0, self.height() - 8.0)
-        inner_path.quadTo(self.width() - 16.0, self.height() - 8.0, self.width() - 16.0, self.height() - 15.0)
-        inner_path.lineTo(self.width() - 16.0, 20.0)
+        inner_path.moveTo(side, tube_top)
+        inner_path.lineTo(side, tube_bottom)
+        inner_path.quadTo(side, rounded_bottom, self.width() / 2.0, rounded_bottom)
+        inner_path.quadTo(self.width() - side, rounded_bottom, self.width() - side, tube_bottom)
+        inner_path.lineTo(self.width() - side, tube_top)
 
         if self._target_ratio is not None:
-            liquid_top = (self.height() - 10.0) - (self.height() - 30.0) * self._display_ratio
-            liquid_rect = QRectF(16.0, liquid_top, self.width() - 32.0, self.height() - 10.0 - liquid_top)
+            liquid_bottom = self.height() - 10.0 * scale_y
+            liquid_top = liquid_bottom - (self.height() - 30.0 * scale_y) * self._display_ratio
+            liquid_rect = QRectF(side, liquid_top, self.width() - 2.0 * side, liquid_bottom - liquid_top)
             water = self._generated_water_sprite()
             painter.save()
             painter.setClipPath(inner_path)
@@ -319,7 +330,11 @@ class LiquidTubeIndicator(QWidget):
 
         if self._target_ratio is None:
             painter.setPen(QColor("#94A3B8"))
-            painter.drawText(QRect(0, 30, self.width(), 24), Qt.AlignmentFlag.AlignCenter, "···")
+            painter.drawText(
+                QRect(0, round(30 * scale_y), self.width(), max(1, round(24 * scale_y))),
+                Qt.AlignmentFlag.AlignCenter,
+                "···",
+            )
 
 
 COPY_ICON_PATH = Path(__file__).resolve().parent / "assets" / "copy.svg"
@@ -728,6 +743,11 @@ class RuntimeGui(QMainWindow):
         self._camera_switch_guard = None
         self._camera_changed_handler = None
         self._camera_picker_open = False
+        self._tube_layout_mode: Optional[str] = None
+        self._tube_layout_resize_timer = QTimer(self)
+        self._tube_layout_resize_timer.setSingleShot(True)
+        self._tube_layout_resize_timer.setInterval(20)
+        self._tube_layout_resize_timer.timeout.connect(self._update_tube_layout)
         # The GUI starts with robot command dispatch paused.  main.py keeps
         # vision detection and task enqueueing active while this is paused.
         self.scheduling_paused = True
@@ -1064,11 +1084,27 @@ class RuntimeGui(QMainWindow):
         task_note.setObjectName("muted")
         task_layout.addWidget(task_note)
 
-        tubes_grid = QGridLayout()
-        tubes_grid.setHorizontalSpacing(10)
-        tubes_grid.setVerticalSpacing(10)
+        self.tube_grid_container = QWidget()
+        self.tube_grid_container.setStyleSheet("background: transparent;")
+        self.tube_grid_container.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
+        self.tubes_grid = QGridLayout(self.tube_grid_container)
+        self.tubes_grid.setContentsMargins(0, 0, 0, 0)
+        self.tubes_grid.setHorizontalSpacing(10)
+        self.tubes_grid.setVerticalSpacing(10)
+        self.tubes_grid.setAlignment(Qt.AlignmentFlag.AlignTop)
+        self.tube_scroll_area = QScrollArea()
+        self.tube_scroll_area.setFrameShape(QFrame.Shape.NoFrame)
+        self.tube_scroll_area.setWidgetResizable(True)
+        self.tube_scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.tube_scroll_area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.tube_scroll_area.setWidget(self.tube_grid_container)
+        self.tube_info_group = task_group
         self.tube_cards: dict[int, RunningTubeCard] = {}
+        self.tube_card_layouts: dict[int, QHBoxLayout] = {}
         self.tube_level_indicators: dict[int, LiquidTubeIndicator] = {}
+        self.tube_number_labels: dict[int, QLabel] = {}
         self.tube_level_labels: dict[int, QLabel] = {}
         self.tube_sample_labels: dict[int, QLabel] = {}
         self.tube_state_labels: dict[int, QLabel] = {}
@@ -1076,6 +1112,7 @@ class RuntimeGui(QMainWindow):
             tube_item = RunningTubeCard()
             tube_item.setObjectName("tubeItem")
             tube_item.setMinimumHeight(112)
+            tube_item.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
             tube_layout = QHBoxLayout(tube_item)
             tube_layout.setContentsMargins(10, 8, 10, 8)
             tube_layout.setSpacing(8)
@@ -1089,32 +1126,124 @@ class RuntimeGui(QMainWindow):
             tube_level = QLabel("液面：等待检测")
             tube_level.setObjectName("muted")
             tube_level.setWordWrap(True)
+            tube_level.setMinimumWidth(0)
+            tube_level.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             text_layout.addWidget(tube_level)
             tube_info = QLabel("样本：")
             tube_info.setObjectName("muted")
             tube_info.setWordWrap(True)
+            tube_info.setMinimumWidth(0)
+            tube_info.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             text_layout.addWidget(tube_info)
             tube_state = QLabel("状态：等待加试剂")
             tube_state.setObjectName("tubeState")
             tube_state.setWordWrap(True)
+            tube_state.setMinimumWidth(0)
+            tube_state.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             text_layout.addWidget(tube_state)
             tube_layout.addLayout(text_layout, 1)
+            self.tube_card_layouts[index + 1] = tube_layout
+            self.tube_number_labels[index + 1] = tube_number
             self.tube_level_labels[index + 1] = tube_level
             self.tube_level_indicators[index + 1] = level_indicator
             self.tube_sample_labels[index + 1] = tube_info
             self.tube_state_labels[index + 1] = tube_state
             self.tube_cards[index + 1] = tube_item
-            tubes_grid.addWidget(tube_item, index // 5, index % 5)
-        for column in range(5):
-            tubes_grid.setColumnStretch(column, 1)
-        tubes_grid.setRowStretch(0, 1)
-        tubes_grid.setRowStretch(1, 1)
-        task_layout.addLayout(tubes_grid, 1)
+            self.tubes_grid.addWidget(tube_item, index // 5, index % 5)
+        task_layout.addWidget(self.tube_scroll_area, 1)
         task_footer = QLabel("提示：实时更新每个试管的液位与任务状态。")
         task_footer.setObjectName("muted")
         task_layout.addWidget(task_footer)
         layout.addWidget(task_group, 10)
+        self._tube_layout_resize_timer.start()
         return page
+
+    @staticmethod
+    def _tube_mode_for_width(width: int) -> str:
+        if width >= 1100:
+            return "wide"
+        if width >= 800:
+            return "standard"
+        return "compact"
+
+    @staticmethod
+    def _set_label_pixel_size(label: QLabel, pixel_size: int) -> None:
+        font = label.font()
+        font.setPixelSize(pixel_size)
+        label.setFont(font)
+        # A widget-local font size takes precedence over APP_STYLE's global
+        # QWidget size while retaining the role-specific colors and weights.
+        label.setStyleSheet(f"font-size: {pixel_size}px;")
+
+    def _update_tube_layout(self) -> None:
+        if not hasattr(self, "tube_info_group"):
+            return
+        self._apply_tube_layout_mode(
+            self._tube_mode_for_width(self.tube_info_group.contentsRect().width())
+        )
+
+    def _apply_tube_layout_mode(self, mode: str) -> None:
+        if mode == self._tube_layout_mode:
+            return
+        configurations = {
+            "wide": {
+                "columns": 5, "indicator": (64, 112), "card_height": 132,
+                "number_font": 17, "text_font": 14, "margins": (12, 10, 12, 10),
+                "card_spacing": 10, "grid_spacing": 12,
+            },
+            "standard": {
+                "columns": 5, "indicator": (54, 94), "card_height": 112,
+                "number_font": 15, "text_font": 13, "margins": (10, 8, 10, 8),
+                "card_spacing": 8, "grid_spacing": 10,
+            },
+            "compact": {
+                "columns": 3, "indicator": (44, 77), "card_height": 96,
+                "number_font": 13, "text_font": 12, "margins": (8, 6, 8, 6),
+                "card_spacing": 6, "grid_spacing": 8,
+            },
+        }
+        if mode not in configurations:
+            raise ValueError("tube layout mode must be wide, standard, or compact")
+        configuration = configurations[mode]
+        columns = configuration["columns"]
+
+        while self.tubes_grid.count():
+            self.tubes_grid.takeAt(0)
+        for column in range(5):
+            self.tubes_grid.setColumnStretch(column, 1 if column < columns else 0)
+        for row in range(4):
+            self.tubes_grid.setRowStretch(row, 0)
+        self.tubes_grid.setHorizontalSpacing(configuration["grid_spacing"])
+        self.tubes_grid.setVerticalSpacing(configuration["grid_spacing"])
+
+        for offset, tube_number in enumerate(sorted(self.tube_cards)):
+            card = self.tube_cards[tube_number]
+            card.setFixedHeight(configuration["card_height"])
+            layout = self.tube_card_layouts[tube_number]
+            layout.setContentsMargins(*configuration["margins"])
+            layout.setSpacing(configuration["card_spacing"])
+            self.tube_level_indicators[tube_number].set_display_size(
+                *configuration["indicator"]
+            )
+            self._set_label_pixel_size(
+                self.tube_number_labels[tube_number], configuration["number_font"]
+            )
+            for label in (
+                self.tube_level_labels[tube_number],
+                self.tube_sample_labels[tube_number],
+                self.tube_state_labels[tube_number],
+            ):
+                self._set_label_pixel_size(label, configuration["text_font"])
+            self.tubes_grid.addWidget(card, offset // columns, offset % columns)
+        rows = (len(self.tube_cards) + columns - 1) // columns
+        required_height = (
+            rows * configuration["card_height"]
+            + max(0, rows - 1) * configuration["grid_spacing"]
+        )
+        self.tube_grid_container.setMinimumHeight(required_height)
+        self.tube_grid_container.updateGeometry()
+        self.tubes_grid.invalidate()
+        self._tube_layout_mode = mode
 
     def _build_detection_settings_page(self) -> QWidget:
         page = QWidget()
@@ -3018,8 +3147,14 @@ class RuntimeGui(QMainWindow):
     def update_runtime(self, frame, task: str, selection_frame=None, tube_task_info=None) -> None:
         """Refresh the monitoring UI from main.py's detection loop."""
         if tube_task_info is not None:
-            for tube_number, sample_label in self.tube_sample_labels.items():
-                item = tube_task_info.get(tube_number, ("IDLE", None, None, "等待检测", None))
+            # main.py only sends the five tubes visible on the active camera
+            # layer.  Leave the other layer untouched so its last detection
+            # and task information stays visible until that layer is active
+            # again.
+            for tube_number, item in tube_task_info.items():
+                sample_label = self.tube_sample_labels.get(tube_number)
+                if sample_label is None:
+                    continue
                 action_state, reagent, last_reagent, liquid_level = item[:4]
                 fill_ratio = item[4] if len(item) > 4 else None
                 self.tube_level_labels[tube_number].setText(f"液面：{liquid_level or '未识别'}")
@@ -3050,6 +3185,8 @@ class RuntimeGui(QMainWindow):
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         self._render_runtime_image()
+        if hasattr(self, "_tube_layout_resize_timer"):
+            self._tube_layout_resize_timer.start()
         if hasattr(self, "upper_roi_image"):
             self._show_selected_roi_record()
 

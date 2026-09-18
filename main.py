@@ -12,6 +12,7 @@ import cv2
 
 from vision_functions import (
     IDLE,
+    LiquidLevelStabilizer,
     LineActionWorker,
     clamp_roi,
     configure_camera_exposure,
@@ -24,6 +25,7 @@ from vision_functions import (
     load_saved_tube_panel_rois,
     load_xiao_line_functions,
     load_virtual_line_functions,
+    liquid_level_is_safe,
     open_capture,
     parse_camera_source,
     roi_from_panel_coordinates,
@@ -323,6 +325,9 @@ def main() -> None:
     last_frame_shape = frame.shape
     triggered_while_low = {line_number: False for line_number in line_numbers}
     last_records: dict[int, Optional[dict[str, object]]] = {line_number: None for line_number in line_numbers}
+    level_stabilizers = {
+        line_number: LiquidLevelStabilizer() for line_number in saved_rois
+    }
     frame_index = 0
     camera_pause_started: Optional[float] = None
     layer_entered_at = time.monotonic()
@@ -338,6 +343,7 @@ def main() -> None:
             """Clear detection state so the next Start repositions the camera."""
             nonlocal active_layer_offset, line_numbers, rois, relative_rois
             nonlocal low_started, triggered_while_low, last_records
+            nonlocal level_stabilizers
             nonlocal camera_layer_positioned, layer_entered_at, last_layer_task_at
             nonlocal layer_switch_pending, next_task_cursors
             worker.clear_queued_tasks()
@@ -356,6 +362,9 @@ def main() -> None:
             low_started = {line_number: None for line_number in line_numbers}
             triggered_while_low = {line_number: False for line_number in line_numbers}
             last_records = {line_number: None for line_number in line_numbers}
+            level_stabilizers = {
+                line_number: LiquidLevelStabilizer() for line_number in saved_rois
+            }
             camera_layer_positioned = False
             layer_entered_at = time.monotonic()
             last_layer_task_at = layer_entered_at
@@ -578,6 +587,7 @@ def main() -> None:
                     # 允许 LOW/NO LEVEL 从零重新计时并再次入队。
                     low_started[line_number] = None
                     triggered_while_low[line_number] = False
+                    level_stabilizers[line_number].reset()
                     record = draw_tube(
                         result,
                         tube_index,
@@ -594,7 +604,14 @@ def main() -> None:
                 level_y, confidence = find_liquid_level(frame, roi)
                 raw_fill_ratio, _ = fill_ratio_from_level(roi, level_y, args.empty_zone)
                 reliable = confidence >= args.min_confidence
-                fill_ratio = raw_fill_ratio if reliable else None
+                fill_ratio, result_accepted, stabilization_reason = level_stabilizers[
+                    line_number
+                ].update(raw_fill_ratio if reliable else None, now)
+                stable_level_y = (
+                    roi[1] + roi[3] - round(fill_ratio * roi[3])
+                    if fill_ratio is not None
+                    else None
+                )
                 record = draw_tube(
                     result,
                     tube_index,
@@ -603,9 +620,19 @@ def main() -> None:
                     action_state,
                     action_error,
                         last_records[line_number],
-                    level_y=level_y if reliable else None,
+                    level_y=stable_level_y,
                     confidence=confidence,
                     fill_ratio=fill_ratio,
+                )
+                record.update(
+                    {
+                        "raw_liquid_y": level_y,
+                        "raw_fill_ratio": raw_fill_ratio if level_y is not None else None,
+                        "raw_reliable": reliable,
+                        "stable_fill_ratio": fill_ratio,
+                        "result_accepted": result_accepted,
+                        "stabilization_reason": stabilization_reason,
+                    }
                 )
                 record["panel_detected"] = detected_panel is not None
                 current_records.append(record)
@@ -627,7 +654,11 @@ def main() -> None:
 
                 # 只有可靠检测到液面且高度达到 limit，才算安全状态。
                 # LOW 与 NO LEVEL 都计入未达到 limit 的持续时间。
-                if fill_ratio is not None and fill_ratio >= liquid_level_limit:
+                if liquid_level_is_safe(
+                    fill_ratio,
+                    liquid_level_limit,
+                    low_started[line_number] is not None,
+                ):
                     low_started[line_number] = None
                     triggered_while_low[line_number] = False
                 elif not triggered_while_low[line_number]:
@@ -735,6 +766,10 @@ def main() -> None:
                         and selected_layer_offset != active_layer_offset
                     )
                 ):
+                    roi_configuration_changed = (
+                        runtime_gui.tube_rois != saved_rois
+                        or runtime_gui.tube_panel_rois != saved_panel_rois
+                    )
                     saved_rois = dict(runtime_gui.tube_rois)
                     saved_panel_rois = dict(runtime_gui.tube_panel_rois)
                     active_layer_offset = selected_layer_offset
@@ -760,6 +795,11 @@ def main() -> None:
                         line_number: triggered_while_low.get(line_number, False) for line_number in line_numbers
                     }
                     last_records = {line_number: last_records.get(line_number) for line_number in line_numbers}
+                    if roi_configuration_changed:
+                        level_stabilizers = {
+                            line_number: LiquidLevelStabilizer()
+                            for line_number in saved_rois
+                        }
             else:
                 shown, _ = fit_for_display(result, args.display_width, args.display_height)
                 cv2.imshow("Four tube line controller", shown)

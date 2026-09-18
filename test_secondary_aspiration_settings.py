@@ -112,30 +112,56 @@ class SecondaryAspirationSettingsTests(unittest.TestCase):
                 if batch_count == 2:
                     self.assertGreater(transition_indices[1], garbage_indices[0])
 
-    def test_right_line_6_10_keeps_fixed_three_ml_during_experiment(self):
-        commands = {"电机复位": "reset", "二次吸液1ml": "aspirate",
-                    "吐尽液体": "dispense", "退枪头": "eject"}
-        send = Mock()
-        reader = Mock(return_value=5)
-        namespace = {
-            "read_arm_speeds": Mock(return_value={"RIGHT_ARM_L_SPEED": 30,
-                                                   "RIGHT_ARM_J_SPEED": 20}),
-            "read_secondary_aspiration_ml": reader,
-            "refresh_applied_ui_coordinates": Mock(), "send_modbus_rtu_data": send,
-            "gun_command": commands, "arm_right": Mock(), "logger": Mock(), "time": Mock(),
-            "lijitong_base_coordinate": [0] * 6,
-            "next_qiangtou_position": Mock(return_value=(0, 0)),
-            "next_bottle_position": Mock(return_value=(0, 0)),
-            "board_to_real_qingtou": Mock(return_value=[0] * 6),
-            "board_to_real_bottle": Mock(return_value=[0] * 6),
-            "board_to_real_tubejia_right": Mock(return_value=[0] * 6),
-        }
-        load_right_line("_run_right_line_6_10", namespace)
-        namespace["_run_right_line_6_10"](6)
-        reader.assert_not_called()
-        aspiration_calls = [item for item in send.call_args_list
-                            if item.kwargs.get("data_hex") == "aspirate"]
-        self.assertEqual(len(aspiration_calls), 4)
+    def test_right_line_6_10_splits_target_into_four_ml_batches(self):
+        for volume_ml in range(1, 11):
+            with self.subTest(volume_ml=volume_ml):
+                commands = {"电机复位": "reset", "二次吸液1ml": "aspirate",
+                            "吐尽液体": "dispense", "退枪头": "eject"}
+                send = Mock()
+                arm = Mock()
+                next_bottle_position = Mock(return_value=(2, 3))
+                board_to_real_bottle = Mock(side_effect=lambda x, y, level: [x, y, level])
+                garbage_pose = ["garbage"]
+                namespace = {
+                    "read_arm_speeds": Mock(return_value={"RIGHT_ARM_L_SPEED": 30,
+                                                           "RIGHT_ARM_J_SPEED": 20}),
+                    "read_secondary_aspiration_ml": Mock(return_value=volume_ml),
+                    "refresh_applied_ui_coordinates": Mock(), "send_modbus_rtu_data": send,
+                    "gun_command": commands, "arm_right": arm, "logger": Mock(), "time": Mock(),
+                    "lijitong_base_coordinate": garbage_pose,
+                    "next_qiangtou_position": Mock(return_value=(0, 0)),
+                    "next_bottle_position": next_bottle_position,
+                    "board_to_real_qingtou": Mock(return_value=[0] * 6),
+                    "board_to_real_bottle": board_to_real_bottle,
+                    "board_to_real_tubejia_right": Mock(return_value=[0] * 6),
+                }
+                load_right_line("_run_right_line_6_10", namespace)
+                namespace["_run_right_line_6_10"](6)
+
+                batch_count = (volume_ml + 3) // 4
+                aspiration_calls = [item for item in send.call_args_list
+                                    if item.kwargs.get("data_hex") == "aspirate"]
+                dispense_calls = [item for item in send.call_args_list
+                                  if item.kwargs.get("data_hex") == "dispense"]
+                self.assertEqual(len(aspiration_calls), volume_ml + batch_count)
+                self.assertEqual(len(dispense_calls), batch_count)
+                self.assertEqual(send.call_args_list.count(call(data_hex="eject")), 1)
+                next_bottle_position.assert_called_once_with(6)
+                self.assertTrue(all(item.args[:2] == (2, 3)
+                                    for item in board_to_real_bottle.call_args_list))
+
+                garbage_call = call.rm_movel(garbage_pose, 30, 0, 0, 1)
+                garbage_indices = [index for index, item in enumerate(arm.method_calls)
+                                   if item == garbage_call]
+                self.assertEqual(len(garbage_indices), batch_count)
+                return_transition = call.rm_movej(
+                    [95.658,6.539,-99.615,22.372,-57.823,94.277], 20, 0, 0, 1
+                )
+                transition_indices = [index for index, item in enumerate(arm.method_calls)
+                                      if item == return_transition]
+                self.assertEqual(len(transition_indices), batch_count)
+                if batch_count == 2:
+                    self.assertGreater(transition_indices[1], garbage_indices[0])
 
 
 if __name__ == "__main__":

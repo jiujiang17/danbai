@@ -13,9 +13,11 @@ handle and the last detection records remain alive and are reused afterwards.
 from __future__ import annotations
 
 import argparse
+from collections import deque
 import importlib
 import json
 import queue
+import statistics
 import threading
 import time
 import uuid
@@ -38,6 +40,98 @@ Rect = Tuple[int, int, int, int]
 
 NormalizedRect = tuple[float, float, float, float]
 TUBE_ROI_CONFIG_PATH = Path("vision_json/tube_rois.json")
+
+
+class LiquidLevelStabilizer:
+    """Turn mostly-correct per-frame fill ratios into a stable time series."""
+
+    def __init__(
+        self,
+        window_size: int = 7,
+        jump_threshold: float = 0.05,
+        jump_confirmations: int = 3,
+        missing_hold_seconds: float = 0.5,
+        jump_cluster_tolerance: float = 0.03,
+    ) -> None:
+        if window_size < 1 or jump_confirmations < 1:
+            raise ValueError("window_size and jump_confirmations must be positive")
+        self.window_size = window_size
+        self.jump_threshold = jump_threshold
+        self.jump_confirmations = jump_confirmations
+        self.missing_hold_seconds = missing_hold_seconds
+        self.jump_cluster_tolerance = jump_cluster_tolerance
+        self._samples: deque[float] = deque(maxlen=window_size)
+        self._pending_jump: deque[float] = deque(maxlen=jump_confirmations)
+        self.stable_value: Optional[float] = None
+        self.last_reliable_at: Optional[float] = None
+
+    def reset(self) -> None:
+        """Forget pre-move measurements so a real post-action level is accepted quickly."""
+        self._samples.clear()
+        self._pending_jump.clear()
+        self.stable_value = None
+        self.last_reliable_at = None
+
+    def update(
+        self, raw_fill_ratio: Optional[float], now: float
+    ) -> tuple[Optional[float], bool, str]:
+        """Return ``(stable ratio, raw result accepted, decision reason)``."""
+        if raw_fill_ratio is None:
+            self._pending_jump.clear()
+            if (
+                self.stable_value is not None
+                and self.last_reliable_at is not None
+                and now - self.last_reliable_at <= self.missing_hold_seconds
+            ):
+                return self.stable_value, False, "holding_last_stable"
+            return None, False, "unreliable_timeout"
+
+        raw_fill_ratio = max(0.0, min(float(raw_fill_ratio), 1.0))
+        self.last_reliable_at = now
+        self._samples.append(raw_fill_ratio)
+        candidate = float(statistics.median(self._samples))
+
+        if self.stable_value is None:
+            self.stable_value = candidate
+            return self.stable_value, True, "initialized"
+
+        raw_is_large_jump = abs(raw_fill_ratio - self.stable_value) > self.jump_threshold
+        if abs(candidate - self.stable_value) <= self.jump_threshold:
+            self._pending_jump.clear()
+            self.stable_value = candidate
+            if raw_is_large_jump:
+                return self.stable_value, False, "median_rejected_outlier"
+            return self.stable_value, True, "median_update"
+
+        if (
+            self._pending_jump
+            and abs(candidate - statistics.median(self._pending_jump))
+            > self.jump_cluster_tolerance
+        ):
+            self._pending_jump.clear()
+        self._pending_jump.append(candidate)
+        if (
+            len(self._pending_jump) >= self.jump_confirmations
+            and max(self._pending_jump) - min(self._pending_jump)
+            <= self.jump_cluster_tolerance
+        ):
+            self.stable_value = float(statistics.median(self._pending_jump))
+            self._pending_jump.clear()
+            return self.stable_value, True, "confirmed_jump"
+        return self.stable_value, False, "pending_jump_confirmation"
+
+
+def liquid_level_is_safe(
+    fill_ratio: Optional[float],
+    limit: float,
+    low_timer_active: bool,
+    recovery_margin: float = 0.02,
+) -> bool:
+    """Apply hysteresis only while deciding whether to cancel a low-level timer."""
+    if fill_ratio is None:
+        return False
+    recovery_limit = limit + recovery_margin if low_timer_active else limit
+    return fill_ratio >= recovery_limit
 
 
 def _valid_tube_rois(entries: object) -> dict[int, Rect]:
