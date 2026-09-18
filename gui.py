@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import sys
 import threading
 import uuid
@@ -1586,6 +1587,38 @@ class RuntimeGui(QMainWindow):
             pass
         return names
 
+    def _reagent_display_name(self, reagent: str | None) -> str:
+        """Resolve a numbered bottle label to its configured reagent name."""
+        if not reagent:
+            return ""
+        reagent_text = str(reagent).strip()
+        suffix = "号试剂"
+        if not reagent_text.endswith(suffix):
+            return reagent_text
+
+        index_text = reagent_text[:-len(suffix)]
+        if not index_text.isdecimal():
+            return reagent_text
+        reagent_index = int(index_text)
+        if not 1 <= reagent_index <= len(REAGENT_POSITIONS):
+            return reagent_text
+
+        position = REAGENT_POSITIONS[reagent_index - 1]
+        name_input = getattr(self, "reagent_name_inputs", {}).get(position)
+        if name_input is not None:
+            configured_name = name_input.text().strip()
+        else:
+            configured_name = self._load_reagent_names().get(position, "").strip()
+        return configured_name or reagent_text
+
+    def _sample_label_text(self, reagent: str | None) -> str:
+        """Build the sample label with only the reagent name highlighted."""
+        reagent_name = self._reagent_display_name(reagent)
+        if not reagent_name:
+            return "样本："
+        safe_name = html.escape(reagent_name)
+        return f'样本：<span style="color:#16A34A;">{safe_name}</span>'
+
     def _save_reagent_names(self) -> None:
         entries = [
             {
@@ -3159,7 +3192,7 @@ class RuntimeGui(QMainWindow):
                 fill_ratio = item[4] if len(item) > 4 else None
                 self.tube_level_labels[tube_number].setText(f"液面：{liquid_level or '未识别'}")
                 self.tube_level_indicators[tube_number].set_fill_ratio(fill_ratio)
-                sample_label.setText(f"样本：{last_reagent or ''}")
+                sample_label.setText(self._sample_label_text(last_reagent))
                 state_label = self.tube_state_labels[tube_number]
                 self.tube_cards[tube_number].set_running(action_state == "RUNNING")
                 if action_state == "RUNNING":

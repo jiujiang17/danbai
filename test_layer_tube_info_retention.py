@@ -77,6 +77,12 @@ class LayerTubeInfoRetentionTests(unittest.TestCase):
         gui.latest_layer_frames = {0: None, 5: None}
         gui.current_layer_selector = FakeSelector()
         gui._render_runtime_image = lambda: None
+        reagent_names = {"1号试剂": "Wash buffer1", "2号试剂": "Wash buffer2"}
+        gui._sample_label_text = lambda reagent: (
+            f'样本：<span style="color:#16A34A;">'
+            f'{reagent_names.get(reagent, reagent or "")}'
+            f'</span>'
+        )
         frame = FakeFrame()
 
         upper_info = {
@@ -113,7 +119,10 @@ class LayerTubeInfoRetentionTests(unittest.TestCase):
             },
         )
         for tube in range(6, 11):
-            self.assertEqual(gui.tube_sample_labels[tube].text, "样本：2号试剂")
+            self.assertEqual(
+                gui.tube_sample_labels[tube].text,
+                '样本：<span style="color:#16A34A;">Wash buffer2</span>',
+            )
             self.assertEqual(gui.tube_state_labels[tube].text, "状态：正在加3号试剂")
             self.assertTrue(gui.tube_cards[tube].running)
 

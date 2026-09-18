@@ -61,6 +61,24 @@ class ResponsiveTubeLayoutTests(unittest.TestCase):
         self.assertGreaterEqual(fourth_card.top(), self.window.tube_cards[1].geometry().bottom())
         self.assertGreater(self.window.tube_scroll_area.verticalScrollBar().maximum(), 0)
 
+    def test_numbered_sample_uses_configured_reagent_name(self):
+        self.window.reagent_name_inputs[(0, 0)].setText("Wash buffer1")
+
+        self.assertEqual(self.window._reagent_display_name("1号试剂"), "Wash buffer1")
+        self.assertEqual(self.window._reagent_display_name("Custom reagent"), "Custom reagent")
+        self.assertEqual(
+            self.window._sample_label_text("1号试剂"),
+            '样本：<span style="color:#16A34A;">Wash buffer1</span>',
+        )
+
+    def test_sample_reagent_name_is_html_escaped(self):
+        self.window.reagent_name_inputs[(0, 0)].setText("Wash <buffer>&1")
+
+        self.assertEqual(
+            self.window._sample_label_text("1号试剂"),
+            '样本：<span style="color:#16A34A;">Wash &lt;buffer&gt;&amp;1</span>',
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
