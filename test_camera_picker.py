@@ -320,9 +320,12 @@ class CameraTests(unittest.TestCase):
             with tempfile.TemporaryDirectory() as directory:
                 os.chdir(directory)
                 with patch.object(gui, "CameraStream", return_value=self.stream) as stream_type, \
-                     patch.object(gui, "CameraPicker") as picker_type:
+                    patch.object(gui, "CameraPicker") as picker_type:
                     window = gui.RuntimeGui(camera_backend="msmf", camera_source="2")
-                    stream_type.assert_called_once_with(backend="msmf")
+                    self.assertEqual(stream_type.call_count, 3)
+                    stream_type.assert_has_calls(
+                        [unittest.mock.call(backend="msmf")] * 3
+                    )
                     window.tube_rois = {}
 
                     def accept_camera():

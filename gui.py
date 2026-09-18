@@ -5,6 +5,7 @@ from __future__ import annotations
 import html
 import sys
 import threading
+import time
 import uuid
 import json
 import math
@@ -33,11 +34,19 @@ from PySide6.QtWidgets import (
 )
 
 from vision_functions import (
+    IDLE,
+    LiquidLevelStabilizer,
     TUBE_ROI_CONFIG_PATH,
+    clamp_roi,
+    draw_tube,
+    fill_ratio_from_level,
     find_central_backlight_panel,
+    find_liquid_level,
+    configure_camera_exposure,
     load_tube_roi_records,
     open_capture,
     parse_camera_source,
+    roi_from_panel_coordinates,
     save_tube_roi_records,
     roi_to_panel_coordinates,
 )
@@ -770,6 +779,17 @@ class RuntimeGui(QMainWindow):
         self.camera_image: Optional[QImage] = None
         self.latest_frame = None
         self.latest_layer_frames = {0: None, 5: None}
+        self.detection_preview_min_confidence = 0.20
+        self.detection_preview_empty_zone_ratio = 0.18
+        self.layer_detection_images: dict[int, Optional[QImage]] = {0: None, 5: None}
+        self.layer_detection_image_labels: dict[int, QLabel] = {}
+        self.layer_detection_status_labels: dict[int, QLabel] = {}
+        self.layer_detection_exposure_buttons: dict[int, QPushButton] = {}
+        self.layer_detection_captures: dict[int, CameraStream] = {}
+        self.layer_detection_stabilizers = {
+            line_number: LiquidLevelStabilizer() for line_number in range(1, 11)
+        }
+        self._next_layer_detection_refresh_at = 0.0
         self.reagent_addition_rounds: dict[int, list[str]] = {tube: [] for tube in range(1, 11)}
         self.reagent_addition_snapshots = self._load_reagent_addition_snapshots()
         self.coordinate_point_names = list(FIXED_POINT_NAMES)
@@ -786,6 +806,10 @@ class RuntimeGui(QMainWindow):
         self.editing_tube_panel_rois = dict(self.tube_panel_rois)
         self._build_layout()
         self.camera_capture = CameraStream(backend=camera_backend)
+        self.layer_detection_captures = {
+            0: CameraStream(backend=camera_backend),
+            5: CameraStream(backend=camera_backend),
+        }
         self.camera_timer = QTimer(self)
         self.camera_timer.timeout.connect(self._refresh_camera_preview)
         self.camera_timer.start(50)
@@ -829,6 +853,26 @@ class RuntimeGui(QMainWindow):
             self._camera_picker_open = False
         self._refresh_camera_preview()
 
+    def choose_layer_detection_camera(self, layer_offset: int) -> None:
+        """Choose an independent camera used only for layer detection preview."""
+        if layer_offset not in self.layer_detection_captures:
+            raise ValueError("layer_offset must be 0 or 5")
+        if self._camera_picker_open or self.closed:
+            return
+        self._camera_picker_open = True
+        stream = self.layer_detection_captures[layer_offset]
+        try:
+            source_hint = layer_offset // 5 + 1 if stream.source is None else stream.source
+            picker = CameraPicker(stream, source_hint=str(source_hint), parent=self)
+            accepted = picker.exec() == QDialog.DialogCode.Accepted
+            picker.deleteLater()
+            if accepted:
+                for line_number in range(layer_offset + 1, layer_offset + 6):
+                    self.layer_detection_stabilizers[line_number].reset()
+        finally:
+            self._camera_picker_open = False
+        self._refresh_layer_detection_previews(force=True)
+
     def _refresh_camera_preview(self) -> None:
         if self.closed or self._camera_picker_open:
             return
@@ -844,6 +888,226 @@ class RuntimeGui(QMainWindow):
             self.image_label.setText(status)
         elif not self.camera_external_updates:
             self.update_runtime(frame, status)
+        self._refresh_layer_detection_previews()
+
+    def set_detection_preview_parameters(
+        self, min_confidence: float, empty_zone_ratio: float
+    ) -> None:
+        """Use the main detector's confidence and empty-zone settings in previews."""
+        self.detection_preview_min_confidence = float(min_confidence)
+        self.detection_preview_empty_zone_ratio = float(empty_zone_ratio)
+
+    def _annotate_layer_detection_frame(
+        self, frame, layer_offset: int
+    ):
+        """Run the normal detector for preview only; never enqueue robot work."""
+        result = frame.copy()
+        line_numbers = [
+            line_number
+            for line_number in sorted(self.tube_rois)
+            if layer_offset < line_number <= layer_offset + 5
+        ]
+        layer_text = "LAYER 1 / T1-T5" if layer_offset == 0 else "LAYER 2 / T6-T10"
+        cv2.putText(
+            result, layer_text, (12, 26), cv2.FONT_HERSHEY_SIMPLEX,
+            0.62, (0, 255, 255), 2,
+        )
+        if not line_numbers:
+            cv2.putText(
+                result, "NO SAVED TUBE ROI", (12, 54), cv2.FONT_HERSHEY_SIMPLEX,
+                0.52, (0, 0, 255), 2,
+            )
+            return result
+
+        panel = find_central_backlight_panel(frame)
+        if panel is None:
+            for line_number in line_numbers:
+                self.layer_detection_stabilizers[line_number].reset()
+            cv2.putText(
+                result, "WAITING FOR BACKLIGHT PANEL", (12, 54),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.52, (0, 0, 255), 2,
+            )
+            return result
+
+        panel_x, panel_y, panel_width, panel_height = panel
+        cv2.rectangle(
+            result,
+            (panel_x, panel_y),
+            (panel_x + panel_width, panel_y + panel_height),
+            (255, 255, 0),
+            2,
+        )
+        now = time.monotonic()
+        for line_number in line_numbers:
+            if line_number in self.tube_panel_rois:
+                roi = roi_from_panel_coordinates(
+                    self.tube_panel_rois[line_number], panel
+                )
+            else:
+                roi = self.tube_rois[line_number]
+            roi = clamp_roi(roi, frame.shape)
+            raw_level_y, confidence = find_liquid_level(frame, roi)
+            raw_fill_ratio, _empty = fill_ratio_from_level(
+                roi, raw_level_y, self.detection_preview_empty_zone_ratio
+            )
+            reliable = (
+                raw_level_y is not None
+                and confidence >= self.detection_preview_min_confidence
+            )
+            stable_fill_ratio, _accepted, _reason = self.layer_detection_stabilizers[
+                line_number
+            ].update(raw_fill_ratio if reliable else None, now)
+            stable_level_y = (
+                roi[1] + roi[3] - round(stable_fill_ratio * roi[3])
+                if stable_fill_ratio is not None
+                else None
+            )
+            draw_tube(
+                result,
+                line_number - 1,
+                roi,
+                self.liquid_level_limit,
+                IDLE,
+                None,
+                None,
+                level_y=stable_level_y,
+                confidence=confidence,
+                fill_ratio=stable_fill_ratio,
+            )
+        return result
+
+    def _refresh_layer_detection_previews(self, force: bool = False) -> None:
+        now = time.monotonic()
+        if not force and now < self._next_layer_detection_refresh_at:
+            return
+        self._next_layer_detection_refresh_at = now + 0.15
+        for layer_offset, stream in self.layer_detection_captures.items():
+            frame, status = stream.snapshot()
+            status_label = self.layer_detection_status_labels.get(layer_offset)
+            image_label = self.layer_detection_image_labels.get(layer_offset)
+            if status_label is not None:
+                status_label.setText(status)
+            if image_label is None:
+                continue
+            if frame is None:
+                self.layer_detection_images[layer_offset] = None
+                image_label.clear()
+                image_label.setText(status)
+                continue
+            annotated = self._annotate_layer_detection_frame(frame, layer_offset)
+            self.layer_detection_images[layer_offset] = _qimage_from_bgr(annotated)
+            self._render_layer_detection_image(layer_offset)
+
+    def _render_layer_detection_image(self, layer_offset: int) -> None:
+        image = self.layer_detection_images.get(layer_offset)
+        label = self.layer_detection_image_labels.get(layer_offset)
+        if image is None or label is None:
+            return
+        label.setText("")
+        label.setPixmap(_cover_scaled_pixmap(image, label.contentsRect().size()))
+
+    def open_camera_exposure_settings(self, layer_offset: Optional[int]) -> None:
+        """Open an exposure editor for the selected one of the three cameras."""
+        if layer_offset is None:
+            title = "主摄像头曝光设置"
+            stream = self.camera_capture
+            handler = self._camera_exposure_handler
+        else:
+            if layer_offset not in self.layer_detection_captures:
+                raise ValueError("layer_offset must be 0 or 5")
+            title = "第一层摄像头曝光设置" if layer_offset == 0 else "第二层摄像头曝光设置"
+            stream = self.layer_detection_captures[layer_offset]
+            handler = None
+
+        dialog = QDialog(self)
+        dialog.setWindowTitle(title)
+        dialog.setMinimumWidth(420)
+        layout = QVBoxLayout(dialog)
+        mode_row = QHBoxLayout()
+        mode_row.addWidget(QLabel("曝光模式"))
+        mode_selector = QComboBox()
+        mode_selector.addItem("自动曝光", "auto")
+        mode_selector.addItem("手动曝光", "manual")
+        mode_row.addWidget(mode_selector, 1)
+        layout.addLayout(mode_row)
+
+        value_row = QHBoxLayout()
+        value_row.addWidget(QLabel("曝光值"))
+        exposure_input = QDoubleSpinBox()
+        if uses_v4l2(self.camera_backend):
+            exposure_input.setRange(1.0, 100000.0)
+            exposure_input.setDecimals(0)
+            exposure_input.setSingleStep(1.0)
+        else:
+            exposure_input.setRange(-20.0, 20.0)
+            exposure_input.setDecimals(1)
+            exposure_input.setSingleStep(0.1)
+        value_row.addWidget(exposure_input, 1)
+        layout.addLayout(value_row)
+        status_label = QLabel()
+        status_label.setObjectName("muted")
+        status_label.setWordWrap(True)
+        layout.addWidget(status_label)
+
+        def read_values() -> tuple[float, float]:
+            if handler is not None:
+                return handler("keep", None)
+            return (
+                float(stream.get(cv2.CAP_PROP_AUTO_EXPOSURE)),
+                float(stream.get(cv2.CAP_PROP_EXPOSURE)),
+            )
+
+        def show_values(auto_exposure: float, exposure: float) -> None:
+            mode_selector.setCurrentIndex(
+                0 if is_auto_exposure(auto_exposure, self.camera_backend) else 1
+            )
+            if math.isfinite(exposure):
+                if exposure < exposure_input.minimum():
+                    exposure_input.setMinimum(exposure)
+                if exposure > exposure_input.maximum():
+                    exposure_input.setMaximum(exposure)
+                exposure_input.setValue(exposure)
+            status_label.setText(f"当前曝光值：{exposure:g}")
+
+        def apply_exposure() -> None:
+            mode = str(mode_selector.currentData())
+            requested = exposure_input.value() if mode == "manual" else None
+            if handler is not None:
+                auto_exposure, exposure = handler(mode, requested)
+            else:
+                configure_camera_exposure(
+                    stream, mode, requested, None, self.camera_backend
+                )
+                auto_exposure, exposure = read_values()
+            show_values(auto_exposure, exposure)
+            status_label.setText(
+                f"已应用：{'自动曝光' if mode == 'auto' else f'曝光 {exposure:g}'}"
+            )
+
+        mode_selector.currentIndexChanged.connect(
+            lambda: exposure_input.setEnabled(mode_selector.currentData() == "manual")
+        )
+        buttons = QHBoxLayout()
+        buttons.addStretch()
+        close_button = QPushButton("关闭")
+        close_button.clicked.connect(dialog.accept)
+        buttons.addWidget(close_button)
+        apply_button = QPushButton("应用")
+        apply_button.setObjectName("primaryButton")
+        apply_button.clicked.connect(apply_exposure)
+        buttons.addWidget(apply_button)
+        layout.addLayout(buttons)
+
+        frame, camera_status = stream.snapshot()
+        if frame is None:
+            status_label.setText(camera_status)
+            apply_button.setEnabled(False)
+            mode_selector.setEnabled(False)
+            exposure_input.setEnabled(False)
+        else:
+            show_values(*read_values())
+            exposure_input.setEnabled(mode_selector.currentData() == "manual")
+        dialog.exec()
 
     def _load_detection_settings(self) -> None:
         """Restore the last successfully applied detection values, if present."""
@@ -982,9 +1246,17 @@ class RuntimeGui(QMainWindow):
         camera_group.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
         camera_layout = QVBoxLayout(camera_group)
         camera_layout.setContentsMargins(20, 18, 20, 20)
+        camera_title_row = QHBoxLayout()
         camera_title = QLabel("摄像头实时画面")
         camera_title.setObjectName("cardTitle")
-        camera_layout.addWidget(camera_title)
+        camera_title_row.addWidget(camera_title)
+        camera_title_row.addStretch()
+        self.primary_exposure_button = QPushButton("曝光设置")
+        self.primary_exposure_button.clicked.connect(
+            lambda: self.open_camera_exposure_settings(None)
+        )
+        camera_title_row.addWidget(self.primary_exposure_button)
+        camera_layout.addLayout(camera_title_row)
         camera_note = QLabel("液位检测与试管区域标注实时显示")
         camera_note.setObjectName("muted")
         camera_layout.addWidget(camera_note)
@@ -1151,13 +1423,71 @@ class RuntimeGui(QMainWindow):
             self.tube_state_labels[index + 1] = tube_state
             self.tube_cards[index + 1] = tube_item
             self.tubes_grid.addWidget(tube_item, index // 5, index % 5)
-        task_layout.addWidget(self.tube_scroll_area, 1)
+        task_layout.addWidget(self.tube_scroll_area)
+        detection_preview_header = QHBoxLayout()
+        detection_preview_title = QLabel("固定摄像头检测预览")
+        detection_preview_title.setObjectName("cardTitle")
+        detection_preview_header.addWidget(detection_preview_title)
+        detection_preview_header.addStretch()
+        detection_preview_note = QLabel("仅预览检测效果，不参与触发和机械臂调度")
+        detection_preview_note.setObjectName("muted")
+        detection_preview_header.addWidget(detection_preview_note)
+        task_layout.addLayout(detection_preview_header)
+        detection_preview_row = QHBoxLayout()
+        detection_preview_row.setSpacing(10)
+        detection_preview_row.addWidget(
+            self._make_layer_detection_preview(0, "第一层检测 · T1–T5"), 1
+        )
+        detection_preview_row.addWidget(
+            self._make_layer_detection_preview(5, "第二层检测 · T6–T10"), 1
+        )
+        task_layout.addLayout(detection_preview_row, 1)
         task_footer = QLabel("提示：实时更新每个试管的液位与任务状态。")
         task_footer.setObjectName("muted")
         task_layout.addWidget(task_footer)
         layout.addWidget(task_group, 10)
         self._tube_layout_resize_timer.start()
         return page
+
+    def _make_layer_detection_preview(self, layer_offset: int, title: str) -> QFrame:
+        panel = QFrame()
+        panel.setObjectName("cameraPreview")
+        panel.setMinimumHeight(130)
+        panel_layout = QVBoxLayout(panel)
+        panel_layout.setContentsMargins(10, 8, 10, 8)
+        panel_layout.setSpacing(5)
+
+        header = QHBoxLayout()
+        heading = QLabel(title)
+        heading.setStyleSheet("color: #D8E2F2; font-weight: 700;")
+        header.addWidget(heading)
+        header.addStretch()
+        choose_button = QPushButton("选择相机")
+        choose_button.clicked.connect(
+            lambda _checked=False, offset=layer_offset: self.choose_layer_detection_camera(offset)
+        )
+        header.addWidget(choose_button)
+        exposure_button = QPushButton("曝光设置")
+        exposure_button.clicked.connect(
+            lambda _checked=False, offset=layer_offset: self.open_camera_exposure_settings(offset)
+        )
+        header.addWidget(exposure_button)
+        panel_layout.addLayout(header)
+
+        image_label = QLabel("相机未连接")
+        image_label.setObjectName("cameraSubHint")
+        image_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        image_label.setMinimumSize(1, 90)
+        image_label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        panel_layout.addWidget(image_label, 1)
+        status_label = QLabel("相机未连接")
+        status_label.setObjectName("cameraSubHint")
+        status_label.setWordWrap(True)
+        panel_layout.addWidget(status_label)
+        self.layer_detection_image_labels[layer_offset] = image_label
+        self.layer_detection_status_labels[layer_offset] = status_label
+        self.layer_detection_exposure_buttons[layer_offset] = exposure_button
+        return panel
 
     @staticmethod
     def _tube_mode_for_width(width: int) -> str:
@@ -1242,6 +1572,7 @@ class RuntimeGui(QMainWindow):
             + max(0, rows - 1) * configuration["grid_spacing"]
         )
         self.tube_grid_container.setMinimumHeight(required_height)
+        self.tube_scroll_area.setMaximumHeight(required_height + 2)
         self.tube_grid_container.updateGeometry()
         self.tubes_grid.invalidate()
         self._tube_layout_mode = mode
@@ -3218,6 +3549,8 @@ class RuntimeGui(QMainWindow):
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         self._render_runtime_image()
+        for layer_offset in self.layer_detection_images:
+            self._render_layer_detection_image(layer_offset)
         if hasattr(self, "_tube_layout_resize_timer"):
             self._tube_layout_resize_timer.start()
         if hasattr(self, "upper_roi_image"):
@@ -3460,6 +3793,8 @@ class RuntimeGui(QMainWindow):
         self.closed = True
         self.camera_timer.stop()
         self.camera_capture.release()
+        for stream in self.layer_detection_captures.values():
+            stream.release()
         event.accept()
 
 

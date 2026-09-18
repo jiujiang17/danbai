@@ -95,6 +95,9 @@ def main() -> None:
 
         runtime_gui = RuntimeGui(camera_backend=args.backend, camera_source=args.source)
         runtime_gui.camera_capture.warmup_frames = args.warmup_frames
+        runtime_gui.set_detection_preview_parameters(
+            args.min_confidence, args.empty_zone
+        )
         capture = runtime_gui.camera_capture
     else:
         capture = open_capture(parse_camera_source(args.source), args.backend)

@@ -21,6 +21,8 @@ class ResponsiveTubeLayoutTests(unittest.TestCase):
     def tearDown(self):
         self.window.close()
         self.assertTrue(self.window.camera_capture.finished.wait(2))
+        for stream in self.window.layer_detection_captures.values():
+            self.assertTrue(stream.finished.wait(2))
 
     def test_width_breakpoints_are_bounded(self):
         self.assertEqual(self.window._tube_mode_for_width(799), "compact")
@@ -47,6 +49,18 @@ class ResponsiveTubeLayoutTests(unittest.TestCase):
         self.assertIn("17px", self.window.tube_number_labels[1].styleSheet())
         self.assertIn("14px", self.window.tube_level_labels[1].styleSheet())
         self.assertEqual(self.window.tube_grid_container.minimumHeight(), 276)
+
+    def test_three_camera_views_have_independent_exposure_controls(self):
+        self.assertEqual(self.window.primary_exposure_button.text(), "曝光设置")
+        self.assertEqual(set(self.window.layer_detection_captures), {0, 5})
+        self.assertEqual(set(self.window.layer_detection_image_labels), {0, 5})
+        self.assertEqual(set(self.window.layer_detection_exposure_buttons), {0, 5})
+        self.assertTrue(
+            all(
+                button.text() == "曝光设置"
+                for button in self.window.layer_detection_exposure_buttons.values()
+            )
+        )
 
     def test_minimum_window_keeps_all_three_columns_inside_scroll_view(self):
         self.window.resize(960, 600)
