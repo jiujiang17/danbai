@@ -1,10 +1,14 @@
 """Checks responsive sizing and reflow of the ten runtime tube cards."""
 
 import os
+from pathlib import Path
+import tempfile
 import unittest
+from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 
 import gui
@@ -50,17 +54,55 @@ class ResponsiveTubeLayoutTests(unittest.TestCase):
         self.assertIn("14px", self.window.tube_level_labels[1].styleSheet())
         self.assertEqual(self.window.tube_grid_container.minimumHeight(), 276)
 
-    def test_three_camera_views_have_independent_exposure_controls(self):
-        self.assertEqual(self.window.primary_exposure_button.text(), "曝光设置")
+    def test_three_camera_views_have_independent_settings_menus(self):
+        self.assertEqual(self.window.primary_settings_button.text(), "设置")
+        self.assertEqual(
+            [action.text() for action in self.window.primary_settings_button.menu().actions()],
+            ["曝光设置", "试管框选"],
+        )
         self.assertEqual(set(self.window.layer_detection_captures), {0, 5})
         self.assertEqual(set(self.window.layer_detection_image_labels), {0, 5})
-        self.assertEqual(set(self.window.layer_detection_exposure_buttons), {0, 5})
+        self.assertEqual(set(self.window.layer_detection_settings_buttons), {0, 5})
         self.assertTrue(
             all(
-                button.text() == "曝光设置"
-                for button in self.window.layer_detection_exposure_buttons.values()
+                [action.text() for action in button.menu().actions()]
+                == ["曝光设置", "试管框选"]
+                for button in self.window.layer_detection_settings_buttons.values()
             )
         )
+        with patch.object(self.window, "open_camera_exposure_settings") as exposure:
+            self.window.primary_settings_button.menu().actions()[0].trigger()
+            exposure.assert_called_once_with(None)
+        with patch.object(self.window, "select_camera_tube_rois") as select_rois:
+            self.window.layer_detection_settings_buttons[5].menu().actions()[1].trigger()
+            select_rois.assert_called_once_with(5)
+
+    def test_camera_column_and_tube_information_are_horizontally_resizable(self):
+        self.assertEqual(
+            self.window.monitor_splitter.orientation(), Qt.Orientation.Horizontal
+        )
+        self.assertEqual(self.window.monitor_splitter.count(), 2)
+        self.assertNotIn(
+            "试管框选",
+            [button.text() for button in self.window.navigation_buttons],
+        )
+
+    def test_fixed_camera_rois_are_saved_separately_from_main_trigger_rois(self):
+        main_rois = dict(self.window.tube_rois)
+        self.window.layer_detection_rois[0] = {1: (10, 20, 30, 40)}
+        self.window.layer_detection_panel_rois[0] = {
+            1: (0.10, 0.20, 0.30, 0.40)
+        }
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "fixed_camera_rois.json"
+            with patch.object(gui, "FIXED_CAMERA_ROI_CONFIG_PATH", path):
+                self.assertTrue(self.window._save_fixed_camera_rois())
+                rois, panel_rois = self.window._load_fixed_camera_rois()
+
+        self.assertEqual(rois[0][1], (10, 20, 30, 40))
+        self.assertEqual(panel_rois[0][1], (0.10, 0.20, 0.30, 0.40))
+        self.assertEqual(self.window.tube_rois, main_rois)
 
     def test_minimum_window_keeps_all_three_columns_inside_scroll_view(self):
         self.window.resize(960, 600)

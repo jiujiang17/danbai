@@ -26,7 +26,7 @@ from PySide6.QtCore import QEvent, QRect, QRectF, QSize, Qt, QTimer, Signal, QVa
 from PySide6.QtGui import QBrush, QColor, QCloseEvent, QConicalGradient, QDoubleValidator, QIcon, QImage, QIntValidator, QLinearGradient, QPainter, QPainterPath, QPalette, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QButtonGroup, QComboBox, QDialog, QGroupBox, QHBoxLayout, QLabel,
-    QFrame, QLineEdit, QMainWindow, QMessageBox, QPushButton, QScrollArea, QSplitter,
+    QFrame, QLineEdit, QMainWindow, QMessageBox, QPushButton, QScrollArea, QSplitter, QMenu,
     QListWidget, QListWidgetItem, QStackedWidget, QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget,
     QGridLayout, QSizePolicy, QInputDialog, QTreeWidget, QTreeWidgetItem, QHeaderView,
     QDoubleSpinBox, QSpinBox,
@@ -74,6 +74,7 @@ COORDINATE_JSON_PATH = Path("points_json/coordinate_points.json")
 COORDINATE_ARCHIVE_DIRECTORY = COORDINATE_JSON_PATH.parent / "archives"
 COORDINATE_HISTORY_PATH = COORDINATE_JSON_PATH.parent / "coordinate_history.json"
 REAGENT_CONFIG_PATH = Path(__file__).resolve().parent / "vision_json" / "reagents.json"
+FIXED_CAMERA_ROI_CONFIG_PATH = Path(__file__).resolve().parent / "vision_json" / "fixed_camera_rois.json"
 REAGENT_ADDITION_HISTORY_PATH = Path(__file__).resolve().parent / "log" / "reagent_addition_history.json"
 TUBE_SHELL_PATH = Path(__file__).resolve().parent / "assets" / "generated_tube_shell.png"
 LIQUID_SURFACE_SPRITE_PATH = Path(__file__).resolve().parent / "assets" / "generated_liquid_surface_sprite.png"
@@ -784,8 +785,12 @@ class RuntimeGui(QMainWindow):
         self.layer_detection_images: dict[int, Optional[QImage]] = {0: None, 5: None}
         self.layer_detection_image_labels: dict[int, QLabel] = {}
         self.layer_detection_status_labels: dict[int, QLabel] = {}
-        self.layer_detection_exposure_buttons: dict[int, QPushButton] = {}
+        self.layer_detection_settings_buttons: dict[int, QToolButton] = {}
         self.layer_detection_captures: dict[int, CameraStream] = {}
+        (
+            self.layer_detection_rois,
+            self.layer_detection_panel_rois,
+        ) = self._load_fixed_camera_rois()
         self.layer_detection_stabilizers = {
             line_number: LiquidLevelStabilizer() for line_number in range(1, 11)
         }
@@ -816,6 +821,69 @@ class RuntimeGui(QMainWindow):
         self.manual_point_move_finished.connect(self._finish_manual_point_move)
         self.reagent_addition_completed.connect(self._record_reagent_addition_on_ui)
         self.show()
+
+    @staticmethod
+    def _load_fixed_camera_rois() -> tuple[
+        dict[int, dict[int, tuple[int, int, int, int]]],
+        dict[int, dict[int, tuple[float, float, float, float]]],
+    ]:
+        rois: dict[int, dict[int, tuple[int, int, int, int]]] = {0: {}, 5: {}}
+        panel_rois: dict[int, dict[int, tuple[float, float, float, float]]] = {
+            0: {}, 5: {}
+        }
+        if not FIXED_CAMERA_ROI_CONFIG_PATH.is_file():
+            return rois, panel_rois
+        try:
+            payload = json.loads(
+                FIXED_CAMERA_ROI_CONFIG_PATH.read_text(encoding="utf-8")
+            )
+            layers = payload.get("layers", {})
+            for layer_offset in (0, 5):
+                for entry in layers.get(str(layer_offset), []):
+                    index = int(entry["index"])
+                    roi = tuple(int(value) for value in entry["roi"])
+                    panel_roi = tuple(float(value) for value in entry["panel_roi"])
+                    if (
+                        layer_offset < index <= layer_offset + 5
+                        and len(roi) == 4
+                        and len(panel_roi) == 4
+                        and roi[2] > 0
+                        and roi[3] > 0
+                        and panel_roi[2] > 0.0
+                        and panel_roi[3] > 0.0
+                    ):
+                        rois[layer_offset][index] = roi
+                        panel_rois[layer_offset][index] = panel_roi
+        except (OSError, KeyError, TypeError, ValueError):
+            return {0: {}, 5: {}}, {0: {}, 5: {}}
+        return rois, panel_rois
+
+    def _save_fixed_camera_rois(self) -> bool:
+        layers = {}
+        for layer_offset in (0, 5):
+            layers[str(layer_offset)] = [
+                {
+                    "index": index,
+                    "roi": list(roi),
+                    "panel_roi": list(
+                        self.layer_detection_panel_rois[layer_offset][index]
+                    ),
+                }
+                for index, roi in sorted(
+                    self.layer_detection_rois[layer_offset].items()
+                )
+                if index in self.layer_detection_panel_rois[layer_offset]
+            ]
+        try:
+            FIXED_CAMERA_ROI_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+            FIXED_CAMERA_ROI_CONFIG_PATH.write_text(
+                json.dumps({"version": 1, "layers": layers}, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+        except OSError as error:
+            QMessageBox.warning(self, "保存失败", f"无法保存固定摄像头框选：\n{error}")
+            return False
+        return True
 
     def choose_camera(self) -> None:
         if self._camera_picker_open or self.closed:
@@ -873,6 +941,75 @@ class RuntimeGui(QMainWindow):
             self._camera_picker_open = False
         self._refresh_layer_detection_previews(force=True)
 
+    def select_camera_tube_rois(self, layer_offset: Optional[int]) -> None:
+        """Directly frame tubes on the camera whose settings menu was used."""
+        if layer_offset is None:
+            self._ensure_active_roi_record()
+            self._select_roi_layer(self.current_layer_offset())
+            return
+        if layer_offset not in (0, 5):
+            raise ValueError("layer_offset must be 0 or 5")
+        stream = self.layer_detection_captures[layer_offset]
+        selection_frame, status = stream.snapshot()
+        if selection_frame is None:
+            QMessageBox.warning(self, "没有画面", f"{status}，连接后再进行框选。")
+            return
+        panel = find_central_backlight_panel(selection_frame)
+        if panel is None:
+            QMessageBox.warning(
+                self,
+                "未识别到背光板",
+                "请调整当前固定摄像头，确认背光板完整可见后再进行框选。",
+            )
+            return
+        try:
+            selected = select_tube_rois_in_gui(
+                selection_frame,
+                1280,
+                720,
+                maximum_selections=5,
+                label_offset=layer_offset,
+                layer_label="第二层试管" if layer_offset == 5 else "第一层试管",
+                panel=panel,
+            )
+        except RuntimeError as error:
+            QMessageBox.information(self, "框选未保存", str(error))
+            return
+        if not selected:
+            return
+        selected.sort(key=lambda roi: roi[0])
+        fixed_rois: dict[int, tuple[int, int, int, int]] = {}
+        fixed_panel_rois: dict[int, tuple[float, float, float, float]] = {}
+        for index, roi in enumerate(selected, start=layer_offset + 1):
+            fixed_rois[index] = roi
+            fixed_panel_rois[index] = roi_to_panel_coordinates(roi, panel)
+        self.layer_detection_rois[layer_offset] = fixed_rois
+        self.layer_detection_panel_rois[layer_offset] = fixed_panel_rois
+        if self._save_fixed_camera_rois():
+            for line_number in range(layer_offset + 1, layer_offset + 6):
+                self.layer_detection_stabilizers[line_number].reset()
+            self._refresh_layer_detection_previews(force=True)
+
+    def _ensure_active_roi_record(self) -> None:
+        """Keep direct main-camera framing usable without the removed ROI page."""
+        record = self._active_roi_record()
+        if record is None:
+            record_id = uuid.uuid4().hex
+            record = {
+                "id": record_id,
+                "name": "默认记录",
+                "tubes": [],
+                "frame_size": None,
+                "screenshot": None,
+                "layer_screenshots": {},
+                "layer_frame_sizes": {},
+            }
+            self.roi_records.append(record)
+            self.active_roi_record_id = record_id
+        self.selected_roi_record_id = self.active_roi_record_id
+        self.editing_tube_rois = self._rois_for_record(record)
+        self.editing_tube_panel_rois = self._panel_rois_for_record(record)
+
     def _refresh_camera_preview(self) -> None:
         if self.closed or self._camera_picker_open:
             return
@@ -904,7 +1041,7 @@ class RuntimeGui(QMainWindow):
         result = frame.copy()
         line_numbers = [
             line_number
-            for line_number in sorted(self.tube_rois)
+            for line_number in sorted(self.layer_detection_rois[layer_offset])
             if layer_offset < line_number <= layer_offset + 5
         ]
         layer_text = "LAYER 1 / T1-T5" if layer_offset == 0 else "LAYER 2 / T6-T10"
@@ -939,12 +1076,12 @@ class RuntimeGui(QMainWindow):
         )
         now = time.monotonic()
         for line_number in line_numbers:
-            if line_number in self.tube_panel_rois:
+            if line_number in self.layer_detection_panel_rois[layer_offset]:
                 roi = roi_from_panel_coordinates(
-                    self.tube_panel_rois[line_number], panel
+                    self.layer_detection_panel_rois[layer_offset][line_number], panel
                 )
             else:
-                roi = self.tube_rois[line_number]
+                roi = self.layer_detection_rois[layer_offset][line_number]
             roi = clamp_roi(roi, frame.shape)
             raw_level_y, confidence = find_liquid_level(frame, roi)
             raw_fill_ratio, _empty = fill_ratio_from_level(
@@ -1194,30 +1331,26 @@ class RuntimeGui(QMainWindow):
         coordinates_button.setCheckable(True)
         coordinates_button.clicked.connect(lambda: self._switch_page(1))
         navigation.addWidget(coordinates_button)
-        roi_button = QPushButton("试管框选")
-        roi_button.setObjectName("navButton")
-        roi_button.setCheckable(True)
-        roi_button.clicked.connect(lambda: self._switch_page(2))
-        navigation.addWidget(roi_button)
         reagent_button = QPushButton("试剂信息")
         reagent_button.setObjectName("navButton")
         reagent_button.setCheckable(True)
-        reagent_button.clicked.connect(lambda: self._switch_page(3))
+        reagent_button.clicked.connect(lambda: self._switch_page(2))
         navigation.addWidget(reagent_button)
         detection_button = QPushButton("检测设置")
         detection_button.setObjectName("navButton")
         detection_button.setCheckable(True)
-        detection_button.clicked.connect(lambda: self._switch_page(4))
+        detection_button.clicked.connect(lambda: self._switch_page(3))
         navigation.addWidget(detection_button)
-        self.navigation_buttons = (work_button, coordinates_button, roi_button, reagent_button, detection_button)
+        self.navigation_buttons = (work_button, coordinates_button, reagent_button, detection_button)
         navigation.addStretch()
         layout.addLayout(navigation)
         self.monitor_page = self._build_monitor_page()
         self.coordinate_page = self._build_coordinate_page()
+        # Keep the legacy editor object alive for ROI record compatibility and
+        # existing exposure state, but do not expose it in the navigation.
         self.roi_page = self._build_roi_page()
         self.pages.addWidget(self.monitor_page)
         self.pages.addWidget(self.coordinate_page)
-        self.pages.addWidget(self.roi_page)
         self.reagent_page = self._build_reagent_page()
         self.pages.addWidget(self.reagent_page)
         self.detection_page = self._build_detection_settings_page()
@@ -1236,14 +1369,17 @@ class RuntimeGui(QMainWindow):
         page = QWidget()
         layout = QHBoxLayout(page)
         layout.setContentsMargins(4, 4, 4, 4)
-        layout.setSpacing(16)
+        layout.setSpacing(0)
+        self.monitor_splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.monitor_splitter.setChildrenCollapsible(False)
+        self.monitor_splitter.setHandleWidth(8)
+        self.monitor_splitter.splitterMoved.connect(
+            lambda _position, _index: self._tube_layout_resize_timer.start()
+        )
 
         camera_group = QFrame()
         camera_group.setObjectName("card")
-        # Keep the live camera preview compact so the five-column tube panel
-        # has the horizontal space needed for status text and level graphics.
-        camera_group.setMaximumWidth(315)
-        camera_group.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+        camera_group.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         camera_layout = QVBoxLayout(camera_group)
         camera_layout.setContentsMargins(20, 18, 20, 20)
         camera_title_row = QHBoxLayout()
@@ -1251,11 +1387,8 @@ class RuntimeGui(QMainWindow):
         camera_title.setObjectName("cardTitle")
         camera_title_row.addWidget(camera_title)
         camera_title_row.addStretch()
-        self.primary_exposure_button = QPushButton("曝光设置")
-        self.primary_exposure_button.clicked.connect(
-            lambda: self.open_camera_exposure_settings(None)
-        )
-        camera_title_row.addWidget(self.primary_exposure_button)
+        self.primary_settings_button = self._make_camera_settings_button(None)
+        camera_title_row.addWidget(self.primary_settings_button)
         camera_layout.addLayout(camera_title_row)
         camera_note = QLabel("液位检测与试管区域标注实时显示")
         camera_note.setObjectName("muted")
@@ -1308,9 +1441,6 @@ class RuntimeGui(QMainWindow):
             self.current_layer_selector.setCurrentIndex(1)
         self.current_layer_selector.currentIndexChanged.connect(self._update_current_layer_status)
         layer_selector_row.addWidget(self.current_layer_selector, 1)
-        select_current_layer = QPushButton("框选当前层")
-        select_current_layer.clicked.connect(self._select_current_roi_layer)
-        layer_selector_row.addWidget(select_current_layer)
         camera_footer.addLayout(layer_selector_row)
         camera_layout.addLayout(camera_footer)
         layer_mode_layout = QVBoxLayout()
@@ -1334,7 +1464,27 @@ class RuntimeGui(QMainWindow):
         layer_mode_note.setWordWrap(True)
         layer_mode_layout.addWidget(layer_mode_note)
         camera_layout.addLayout(layer_mode_layout)
-        layout.addWidget(camera_group, 2, Qt.AlignmentFlag.AlignTop)
+
+        camera_column = QWidget()
+        camera_column.setMinimumWidth(300)
+        camera_column_layout = QVBoxLayout(camera_column)
+        camera_column_layout.setContentsMargins(0, 0, 6, 0)
+        camera_column_layout.setSpacing(10)
+        camera_column_layout.addWidget(camera_group)
+        camera_column_layout.addWidget(
+            self._make_layer_detection_preview(0, "第一层检测 · T1–T5"), 1
+        )
+        camera_column_layout.addWidget(
+            self._make_layer_detection_preview(5, "第二层检测 · T6–T10"), 1
+        )
+        self.camera_column_scroll = QScrollArea()
+        self.camera_column_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.camera_column_scroll.setWidgetResizable(True)
+        self.camera_column_scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        self.camera_column_scroll.setWidget(camera_column)
+        self.monitor_splitter.addWidget(self.camera_column_scroll)
 
         task_group = QFrame()
         task_group.setObjectName("card")
@@ -1423,29 +1573,16 @@ class RuntimeGui(QMainWindow):
             self.tube_state_labels[index + 1] = tube_state
             self.tube_cards[index + 1] = tube_item
             self.tubes_grid.addWidget(tube_item, index // 5, index % 5)
-        task_layout.addWidget(self.tube_scroll_area)
-        detection_preview_header = QHBoxLayout()
-        detection_preview_title = QLabel("固定摄像头检测预览")
-        detection_preview_title.setObjectName("cardTitle")
-        detection_preview_header.addWidget(detection_preview_title)
-        detection_preview_header.addStretch()
-        detection_preview_note = QLabel("仅预览检测效果，不参与触发和机械臂调度")
-        detection_preview_note.setObjectName("muted")
-        detection_preview_header.addWidget(detection_preview_note)
-        task_layout.addLayout(detection_preview_header)
-        detection_preview_row = QHBoxLayout()
-        detection_preview_row.setSpacing(10)
-        detection_preview_row.addWidget(
-            self._make_layer_detection_preview(0, "第一层检测 · T1–T5"), 1
-        )
-        detection_preview_row.addWidget(
-            self._make_layer_detection_preview(5, "第二层检测 · T6–T10"), 1
-        )
-        task_layout.addLayout(detection_preview_row, 1)
+        task_layout.addWidget(self.tube_scroll_area, 1)
         task_footer = QLabel("提示：实时更新每个试管的液位与任务状态。")
         task_footer.setObjectName("muted")
         task_layout.addWidget(task_footer)
-        layout.addWidget(task_group, 10)
+        task_group.setMinimumWidth(480)
+        self.monitor_splitter.addWidget(task_group)
+        self.monitor_splitter.setStretchFactor(0, 2)
+        self.monitor_splitter.setStretchFactor(1, 5)
+        self.monitor_splitter.setSizes((380, 900))
+        layout.addWidget(self.monitor_splitter, 1)
         self._tube_layout_resize_timer.start()
         return page
 
@@ -1467,11 +1604,8 @@ class RuntimeGui(QMainWindow):
             lambda _checked=False, offset=layer_offset: self.choose_layer_detection_camera(offset)
         )
         header.addWidget(choose_button)
-        exposure_button = QPushButton("曝光设置")
-        exposure_button.clicked.connect(
-            lambda _checked=False, offset=layer_offset: self.open_camera_exposure_settings(offset)
-        )
-        header.addWidget(exposure_button)
+        settings_button = self._make_camera_settings_button(layer_offset)
+        header.addWidget(settings_button)
         panel_layout.addLayout(header)
 
         image_label = QLabel("相机未连接")
@@ -1486,8 +1620,26 @@ class RuntimeGui(QMainWindow):
         panel_layout.addWidget(status_label)
         self.layer_detection_image_labels[layer_offset] = image_label
         self.layer_detection_status_labels[layer_offset] = status_label
-        self.layer_detection_exposure_buttons[layer_offset] = exposure_button
+        self.layer_detection_settings_buttons[layer_offset] = settings_button
         return panel
+
+    def _make_camera_settings_button(
+        self, layer_offset: Optional[int]
+    ) -> QToolButton:
+        button = QToolButton()
+        button.setText("设置")
+        button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        menu = QMenu(button)
+        menu.addAction(
+            "曝光设置",
+            lambda _checked=False, offset=layer_offset: self.open_camera_exposure_settings(offset),
+        )
+        menu.addAction(
+            "试管框选",
+            lambda _checked=False, offset=layer_offset: self.select_camera_tube_rois(offset),
+        )
+        button.setMenu(menu)
+        return button
 
     @staticmethod
     def _tube_mode_for_width(width: int) -> str:
@@ -1572,7 +1724,6 @@ class RuntimeGui(QMainWindow):
             + max(0, rows - 1) * configuration["grid_spacing"]
         )
         self.tube_grid_container.setMinimumHeight(required_height)
-        self.tube_scroll_area.setMaximumHeight(required_height + 2)
         self.tube_grid_container.updateGeometry()
         self.tubes_grid.invalidate()
         self._tube_layout_mode = mode
@@ -2506,15 +2657,13 @@ class RuntimeGui(QMainWindow):
         return self.current_layer_selector.currentIndex() * 5
 
     def _select_current_roi_layer(self) -> None:
-        self._switch_page(2)
-        self._select_roi_layer(self.current_layer_selector.currentIndex() * 5)
+        self.select_camera_tube_rois(None)
 
     def _select_roi_layer(self, offset: int) -> None:
         if hasattr(self, "current_layer_selector"):
             self.current_layer_selector.setCurrentIndex(offset // 5)
         if self._selected_roi_record() is None:
-            QMessageBox.warning(self, "未选择记录", "请先新增或选择一条框选记录。")
-            return
+            self._ensure_active_roi_record()
         if self.latest_frame is None:
             QMessageBox.warning(self, "没有画面", "等待摄像头画面后再进行框选。")
             return

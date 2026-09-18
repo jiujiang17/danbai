@@ -210,7 +210,11 @@ def main() -> None:
         runtime_gui.set_camera_exposure_handler(update_camera_exposure)
         runtime_gui.update_runtime(frame, "请选择或确认已保存的试管框选记录")
         if not saved_rois:
-            runtime_gui._switch_page(2)
+            runtime_gui._switch_page(0)
+            runtime_gui.update_runtime(
+                frame,
+                "请从主摄像头右上角的“设置 → 试管框选”完成框选",
+            )
             while not runtime_gui.closed and not runtime_gui.tube_rois:
                 runtime_gui.pump_events()
                 ok, next_frame = capture.read()
