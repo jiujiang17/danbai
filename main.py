@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import queue
 import threading
 import time
 from pathlib import Path
@@ -12,6 +13,7 @@ import cv2
 
 from vision_functions import (
     IDLE,
+    LiquidLevelDisplayCalibration,
     LiquidLevelStabilizer,
     LineActionWorker,
     clamp_roi,
@@ -287,12 +289,23 @@ def main() -> None:
         if xiao_module is not None:
             xiao_module.set_robot_command_paused(paused)
 
+    completed_right_lines: queue.SimpleQueue[int] = queue.SimpleQueue()
+
+    def on_right_action_completed(line_number: int, reagent_name: Optional[str]) -> None:
+        # A right-arm line returns only after all of its 4 ml / remainder
+        # dispensing rounds have finished.  Queue the display calibration
+        # before releasing the pair so a pending layer switch cannot skip the
+        # post-addition liquid-level measurement.
+        completed_right_lines.put(line_number)
+        if runtime_gui is not None:
+            runtime_gui.record_reagent_addition(line_number, reagent_name)
+
     worker = LineActionWorker(
         all_actions,
         start_paused=start_paused,
         pause_callback=on_worker_pause_changed,
         task_detail_provider=xiao_module.next_bottle_reagent if xiao_module is not None else None,
-        completion_callback=runtime_gui.record_reagent_addition if runtime_gui is not None else None,
+        completion_callback=on_right_action_completed,
         left_arm_queue_delay_provider=(
             lambda: runtime_gui.left_arm_queue_delay_seconds
         ) if runtime_gui is not None else None,
@@ -328,6 +341,30 @@ def main() -> None:
     level_stabilizers = {
         line_number: LiquidLevelStabilizer() for line_number in saved_rois
     }
+    display_calibrations = {
+        line_number: LiquidLevelDisplayCalibration() for line_number in saved_rois
+    }
+
+    def consume_completed_right_actions() -> None:
+        """Start full-height capture for every successfully completed right line."""
+        while True:
+            try:
+                completed_line = completed_right_lines.get_nowait()
+            except queue.Empty:
+                return
+            calibration = display_calibrations.get(completed_line)
+            if calibration is not None:
+                calibration.mark_addition_complete()
+
+    def post_fill_capture_pending() -> bool:
+        """Keep the camera on this layer until its completed refill is measured."""
+        consume_completed_right_actions()
+        return any(
+            display_calibrations[line_number].awaiting_full
+            for line_number in line_numbers
+            if line_number in display_calibrations
+        )
+
     frame_index = 0
     camera_pause_started: Optional[float] = None
     layer_entered_at = time.monotonic()
@@ -343,7 +380,7 @@ def main() -> None:
             """Clear detection state so the next Start repositions the camera."""
             nonlocal active_layer_offset, line_numbers, rois, relative_rois
             nonlocal low_started, triggered_while_low, last_records
-            nonlocal level_stabilizers
+            nonlocal level_stabilizers, display_calibrations
             nonlocal camera_layer_positioned, layer_entered_at, last_layer_task_at
             nonlocal layer_switch_pending, next_task_cursors
             worker.clear_queued_tasks()
@@ -364,6 +401,9 @@ def main() -> None:
             last_records = {line_number: None for line_number in line_numbers}
             level_stabilizers = {
                 line_number: LiquidLevelStabilizer() for line_number in saved_rois
+            }
+            display_calibrations = {
+                line_number: LiquidLevelDisplayCalibration() for line_number in saved_rois
             }
             camera_layer_positioned = False
             layer_entered_at = time.monotonic()
@@ -393,6 +433,7 @@ def main() -> None:
     try:
         while frame is not None:
             now = time.monotonic()
+            consume_completed_right_actions()
             liquid_level_limit = runtime_gui.liquid_level_limit if runtime_gui is not None else args.limit
             automatic_layer_control = (
                 runtime_gui is not None
@@ -424,7 +465,11 @@ def main() -> None:
                     ):
                         layer_switch_pending = True
                     # Never move the camera in the middle of a left/right tube pair.
-                    if layer_switch_pending and not worker.pair_active():
+                    if (
+                        layer_switch_pending
+                        and not worker.pair_active()
+                        and not post_fill_capture_pending()
+                    ):
                         next_layer_offset = 5 if active_layer_offset == 0 else 0
                         next_line_numbers = [
                             line_number
@@ -634,6 +679,17 @@ def main() -> None:
                         "stabilization_reason": stabilization_reason,
                     }
                 )
+                display_fill_ratio = display_calibrations[line_number].update(
+                    fill_ratio, accepted=result_accepted
+                )
+                record.update(
+                    {
+                        "display_fill_ratio": display_fill_ratio,
+                        "display_zero_ratio": display_calibrations[line_number].zero_ratio,
+                        "display_full_ratio": display_calibrations[line_number].full_ratio,
+                        "display_full_capture_pending": display_calibrations[line_number].awaiting_full,
+                    }
+                )
                 record["panel_detected"] = detected_panel is not None
                 current_records.append(record)
                 last_records[line_number] = record
@@ -683,6 +739,20 @@ def main() -> None:
                     None,
                 )
                 if candidate_line is not None and worker.enqueue_line(candidate_line):
+                    candidate_record = current_records[line_numbers.index(candidate_line)]
+                    trigger_fill_ratio = candidate_record.get("stable_fill_ratio")
+                    if not isinstance(trigger_fill_ratio, (int, float)):
+                        trigger_fill_ratio = None
+                    calibration = display_calibrations[candidate_line]
+                    calibration.mark_trigger(trigger_fill_ratio)
+                    candidate_record.update(
+                        {
+                            "display_fill_ratio": calibration.update(trigger_fill_ratio),
+                            "display_zero_ratio": calibration.zero_ratio,
+                            "display_full_ratio": calibration.full_ratio,
+                            "display_full_capture_pending": calibration.awaiting_full,
+                        }
+                    )
                     triggered_while_low[candidate_line] = True
                     low_started[candidate_line] = None
                     last_layer_task_at = now
@@ -738,8 +808,9 @@ def main() -> None:
                     next_reagent = current_reagent or worker.next_task_detail(line_number - 1)
                     record = records_by_line.get(line_number, {})
                     fill_ratio = record.get("fill_ratio")
-                    if isinstance(fill_ratio, (int, float)):
-                        liquid_level = "%.1f%%" % (fill_ratio * 100)
+                    display_fill_ratio = record.get("display_fill_ratio", fill_ratio)
+                    if isinstance(display_fill_ratio, (int, float)):
+                        liquid_level = "%.1f%%" % (display_fill_ratio * 100)
                     elif record.get("action_state") == "WAITING FOR BACKLIGHT PANEL":
                         liquid_level = "等待背光板"
                     elif record.get("recognition_paused"):
@@ -751,7 +822,7 @@ def main() -> None:
                         next_reagent,
                         last_reagent,
                         liquid_level,
-                        fill_ratio if isinstance(fill_ratio, (int, float)) else None,
+                        display_fill_ratio if isinstance(display_fill_ratio, (int, float)) else None,
                     )
                 runtime_gui.update_runtime(result, task, frame, tube_task_info)
                 runtime_gui.pump_events()
@@ -798,6 +869,10 @@ def main() -> None:
                     if roi_configuration_changed:
                         level_stabilizers = {
                             line_number: LiquidLevelStabilizer()
+                            for line_number in saved_rois
+                        }
+                        display_calibrations = {
+                            line_number: LiquidLevelDisplayCalibration()
                             for line_number in saved_rois
                         }
             else:

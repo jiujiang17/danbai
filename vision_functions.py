@@ -121,6 +121,74 @@ class LiquidLevelStabilizer:
         return self.stable_value, False, "pending_jump_confirmation"
 
 
+class LiquidLevelDisplayCalibration:
+    """Map detected liquid levels to a per-refill 0%--100% display range.
+
+    The trigger measurement is the display-only 0% point.  The 100% point is
+    captured only after the complete right-arm line succeeds, using the median
+    of several accepted post-action measurements.  Raw/stabilized ratios used
+    by the scheduling trigger never pass through this class.
+    """
+
+    def __init__(self, full_sample_count: int = 5) -> None:
+        if full_sample_count < 1:
+            raise ValueError("full_sample_count must be positive")
+        self.full_sample_count = full_sample_count
+        self.zero_ratio: Optional[float] = None
+        self.full_ratio: Optional[float] = None
+        self.awaiting_full = False
+        self._full_samples: deque[float] = deque(maxlen=full_sample_count)
+
+    @staticmethod
+    def _clamp(fill_ratio: float) -> float:
+        return max(0.0, min(float(fill_ratio), 1.0))
+
+    def reset(self) -> None:
+        self.zero_ratio = None
+        self.full_ratio = None
+        self.awaiting_full = False
+        self._full_samples.clear()
+
+    def mark_trigger(self, fill_ratio: Optional[float]) -> None:
+        """Record the liquid height that started this refill as display 0%."""
+        self.zero_ratio = 0.0 if fill_ratio is None else self._clamp(fill_ratio)
+        self.awaiting_full = False
+        self._full_samples.clear()
+
+    def mark_addition_complete(self) -> None:
+        """Start capturing 100% only after the entire right-arm line returns."""
+        if self.zero_ratio is None:
+            return
+        self.awaiting_full = True
+        self._full_samples.clear()
+
+    def update(self, fill_ratio: Optional[float], accepted: bool = False) -> Optional[float]:
+        """Return the UI ratio without changing the ratio used by the trigger."""
+        current_ratio = None if fill_ratio is None else self._clamp(fill_ratio)
+
+        if self.awaiting_full:
+            if current_ratio is not None and accepted:
+                self._full_samples.append(current_ratio)
+                if len(self._full_samples) >= self.full_sample_count:
+                    candidate = float(statistics.median(self._full_samples))
+                    if self.zero_ratio is not None and candidate > self.zero_ratio:
+                        self.full_ratio = candidate
+                        self.awaiting_full = False
+                        self._full_samples.clear()
+                        return 1.0
+            return 0.0
+
+        if self.zero_ratio is None:
+            return current_ratio
+        if self.full_ratio is None or self.full_ratio <= self.zero_ratio:
+            return 0.0
+        if current_ratio is None:
+            return None
+        return self._clamp(
+            (current_ratio - self.zero_ratio) / (self.full_ratio - self.zero_ratio)
+        )
+
+
 def liquid_level_is_safe(
     fill_ratio: Optional[float],
     limit: float,
