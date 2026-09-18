@@ -1141,7 +1141,10 @@ class RuntimeGui(QMainWindow):
         if image is None or label is None:
             return
         label.setText("")
-        label.setPixmap(_cover_scaled_pixmap(image, label.contentsRect().size()))
+        # Show the complete camera frame.  Filling the label by expanding the
+        # image crops a different amount whenever the three preview widgets
+        # have slightly different aspect ratios.
+        label.setPixmap(_scaled_pixmap(image, label.contentsRect().size()))
 
     def open_camera_exposure_settings(self, layer_offset: Optional[int]) -> None:
         """Open an exposure editor for the selected one of the three cameras."""
@@ -1379,25 +1382,25 @@ class RuntimeGui(QMainWindow):
 
         camera_group = QFrame()
         camera_group.setObjectName("card")
-        camera_group.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        camera_group.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         camera_layout = QVBoxLayout(camera_group)
-        camera_layout.setContentsMargins(20, 18, 20, 20)
+        camera_layout.setContentsMargins(10, 8, 10, 8)
+        camera_layout.setSpacing(5)
         camera_title_row = QHBoxLayout()
         camera_title = QLabel("摄像头实时画面")
         camera_title.setObjectName("cardTitle")
         camera_title_row.addWidget(camera_title)
         camera_title_row.addStretch()
+        self.choose_camera_button = QPushButton("选择相机")
+        self.choose_camera_button.clicked.connect(self.choose_camera)
+        camera_title_row.addWidget(self.choose_camera_button)
         self.primary_settings_button = self._make_camera_settings_button(None)
         camera_title_row.addWidget(self.primary_settings_button)
         camera_layout.addLayout(camera_title_row)
-        camera_note = QLabel("液位检测与试管区域标注实时显示")
-        camera_note.setObjectName("muted")
-        camera_layout.addWidget(camera_note)
 
         self.runtime_preview = QFrame()
         self.runtime_preview.setObjectName("cameraPreview")
-        self.runtime_preview.setMinimumHeight(120)
-        self.runtime_preview.setMaximumHeight(165)
+        self.runtime_preview.setMinimumHeight(70)
         preview_layout = QVBoxLayout(self.runtime_preview)
         preview_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.camera_placeholder = QWidget()
@@ -1429,24 +1432,15 @@ class RuntimeGui(QMainWindow):
         camera_footer.setSpacing(5)
         self.camera_source_status = QLabel("相机未连接")
         self.camera_source_status.setWordWrap(True)
+        self.camera_source_status.setObjectName("cameraSubHint")
         camera_footer.addWidget(self.camera_source_status)
-        self.choose_camera_button = QPushButton("选择相机")
-        self.choose_camera_button.clicked.connect(self.choose_camera)
-        camera_footer.addWidget(self.choose_camera_button)
-        layer_selector_row = QHBoxLayout()
-        layer_selector_row.addWidget(QLabel("框选层"))
+        camera_layout.addLayout(camera_footer)
+
         self.current_layer_selector = QComboBox()
         self.current_layer_selector.addItems(("上层 T1-T5", "下层 T6-T10"))
         if self.tube_rois and not any(index <= 5 for index in self.tube_rois):
             self.current_layer_selector.setCurrentIndex(1)
         self.current_layer_selector.currentIndexChanged.connect(self._update_current_layer_status)
-        layer_selector_row.addWidget(self.current_layer_selector, 1)
-        camera_footer.addLayout(layer_selector_row)
-        camera_layout.addLayout(camera_footer)
-        layer_mode_layout = QVBoxLayout()
-        layer_mode_layout.setSpacing(5)
-        layer_mode_row = QHBoxLayout()
-        layer_mode_row.addWidget(QLabel("运行模式"))
         self.layer_run_mode_group = QButtonGroup(self)
         self.single_layer_mode_button = QPushButton("单层运行")
         self.dual_layer_mode_button = QPushButton("双层运行")
@@ -1454,37 +1448,22 @@ class RuntimeGui(QMainWindow):
             button.setObjectName("dataModeButton")
             button.setCheckable(True)
             self.layer_run_mode_group.addButton(button, mode_id)
-            layer_mode_row.addWidget(button)
         self.dual_layer_mode_button.setChecked(True)
         self.layer_run_mode_group.idClicked.connect(self._set_layer_run_mode)
-        layer_mode_row.addStretch()
-        layer_mode_layout.addLayout(layer_mode_row)
-        layer_mode_note = QLabel("单层固定当前层；双层按时长切换")
-        layer_mode_note.setObjectName("muted")
-        layer_mode_note.setWordWrap(True)
-        layer_mode_layout.addWidget(layer_mode_note)
-        camera_layout.addLayout(layer_mode_layout)
 
-        camera_column = QWidget()
-        camera_column.setMinimumWidth(300)
-        camera_column_layout = QVBoxLayout(camera_column)
-        camera_column_layout.setContentsMargins(0, 0, 6, 0)
-        camera_column_layout.setSpacing(10)
-        camera_column_layout.addWidget(camera_group)
-        camera_column_layout.addWidget(
+        self.camera_column = QWidget()
+        self.camera_column.setMinimumWidth(300)
+        self.camera_column_layout = QVBoxLayout(self.camera_column)
+        self.camera_column_layout.setContentsMargins(0, 0, 6, 0)
+        self.camera_column_layout.setSpacing(8)
+        self.camera_column_layout.addWidget(camera_group, 1)
+        self.camera_column_layout.addWidget(
             self._make_layer_detection_preview(0, "第一层检测 · T1–T5"), 1
         )
-        camera_column_layout.addWidget(
+        self.camera_column_layout.addWidget(
             self._make_layer_detection_preview(5, "第二层检测 · T6–T10"), 1
         )
-        self.camera_column_scroll = QScrollArea()
-        self.camera_column_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self.camera_column_scroll.setWidgetResizable(True)
-        self.camera_column_scroll.setHorizontalScrollBarPolicy(
-            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
-        )
-        self.camera_column_scroll.setWidget(camera_column)
-        self.monitor_splitter.addWidget(self.camera_column_scroll)
+        self.monitor_splitter.addWidget(self.camera_column)
 
         task_group = QFrame()
         task_group.setObjectName("card")
@@ -1506,6 +1485,17 @@ class RuntimeGui(QMainWindow):
         task_note = QLabel("液位状态与任务调度会随检测画面更新")
         task_note.setObjectName("muted")
         task_layout.addWidget(task_note)
+
+        task_options_row = QHBoxLayout()
+        task_options_row.setSpacing(8)
+        task_options_row.addWidget(QLabel("工作层"))
+        task_options_row.addWidget(self.current_layer_selector)
+        task_options_row.addSpacing(8)
+        task_options_row.addWidget(QLabel("运行模式"))
+        task_options_row.addWidget(self.single_layer_mode_button)
+        task_options_row.addWidget(self.dual_layer_mode_button)
+        task_options_row.addStretch()
+        task_layout.addLayout(task_options_row)
 
         self.tube_grid_container = QWidget()
         self.tube_grid_container.setStyleSheet("background: transparent;")
@@ -1589,7 +1579,8 @@ class RuntimeGui(QMainWindow):
     def _make_layer_detection_preview(self, layer_offset: int, title: str) -> QFrame:
         panel = QFrame()
         panel.setObjectName("cameraPreview")
-        panel.setMinimumHeight(130)
+        panel.setMinimumHeight(100)
+        panel.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         panel_layout = QVBoxLayout(panel)
         panel_layout.setContentsMargins(10, 8, 10, 8)
         panel_layout.setSpacing(5)
@@ -1611,7 +1602,7 @@ class RuntimeGui(QMainWindow):
         image_label = QLabel("相机未连接")
         image_label.setObjectName("cameraSubHint")
         image_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        image_label.setMinimumSize(1, 90)
+        image_label.setMinimumSize(1, 45)
         image_label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         panel_layout.addWidget(image_label, 1)
         status_label = QLabel("相机未连接")
@@ -3688,11 +3679,12 @@ class RuntimeGui(QMainWindow):
         if self.camera_image is not None:
             self.camera_placeholder.hide()
             self.runtime_image_label.show()
-            available_size = self.runtime_preview.contentsRect().size()
-            if available_size.isEmpty():
-                available_size = self.runtime_image_label.size()
+            # Scale against the QLabel itself rather than the surrounding
+            # frame; the frame's layout margins otherwise make the pixmap
+            # larger than the label and silently crop its edges.
+            available_size = self.runtime_image_label.contentsRect().size()
             self.runtime_image_label.setPixmap(
-                _cover_scaled_pixmap(self.camera_image, available_size)
+                _scaled_pixmap(self.camera_image, available_size)
             )
 
     def resizeEvent(self, event) -> None:

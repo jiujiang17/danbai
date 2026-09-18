@@ -9,6 +9,7 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor, QImage
 from PySide6.QtWidgets import QApplication
 
 import gui
@@ -82,10 +83,53 @@ class ResponsiveTubeLayoutTests(unittest.TestCase):
             self.window.monitor_splitter.orientation(), Qt.Orientation.Horizontal
         )
         self.assertEqual(self.window.monitor_splitter.count(), 2)
+        self.assertIs(
+            self.window.monitor_splitter.widget(0), self.window.camera_column
+        )
+        self.assertEqual(self.window.camera_column_layout.count(), 3)
         self.assertNotIn(
             "试管框选",
             [button.text() for button in self.window.navigation_buttons],
         )
+
+    def test_all_three_camera_views_stay_visible_without_camera_scroll(self):
+        self.window.resize(960, 600)
+        self.window.show()
+        self.app.processEvents()
+
+        camera_panels = [
+            self.window.camera_column_layout.itemAt(index).widget()
+            for index in range(3)
+        ]
+        self.assertFalse(hasattr(self.window, "camera_column_scroll"))
+        self.assertTrue(all(panel is not None and panel.isVisible() for panel in camera_panels))
+        self.assertTrue(all(panel.height() > 0 for panel in camera_panels))
+        self.assertLessEqual(
+            camera_panels[-1].geometry().bottom(),
+            self.window.camera_column.contentsRect().bottom(),
+        )
+
+    def test_all_camera_frames_fit_inside_their_image_labels_without_cropping(self):
+        self.window.resize(960, 600)
+        self.window.show()
+        self.app.processEvents()
+        image = QImage(640, 480, QImage.Format.Format_RGB888)
+        image.fill(QColor("red"))
+
+        self.window.camera_image = image
+        self.window._render_runtime_image()
+        self.window.layer_detection_images[0] = image
+        self.window._render_layer_detection_image(0)
+
+        for label in (
+            self.window.runtime_image_label,
+            self.window.layer_detection_image_labels[0],
+        ):
+            pixmap = label.pixmap()
+            self.assertIsNotNone(pixmap)
+            self.assertLessEqual(pixmap.width(), label.contentsRect().width())
+            self.assertLessEqual(pixmap.height(), label.contentsRect().height())
+            self.assertAlmostEqual(pixmap.width() / pixmap.height(), 4 / 3, places=1)
 
     def test_fixed_camera_rois_are_saved_separately_from_main_trigger_rois(self):
         main_rois = dict(self.window.tube_rois)
