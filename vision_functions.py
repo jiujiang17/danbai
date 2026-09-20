@@ -130,14 +130,41 @@ class LiquidLevelDisplayCalibration:
     by the scheduling trigger never pass through this class.
     """
 
-    def __init__(self, full_sample_count: int = 5) -> None:
+    def __init__(
+        self,
+        full_sample_count: int = 5,
+        full_capture_timeout_seconds: float = 3.0,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
         if full_sample_count < 1:
             raise ValueError("full_sample_count must be positive")
+        if full_capture_timeout_seconds <= 0.0:
+            raise ValueError("full_capture_timeout_seconds must be positive")
         self.full_sample_count = full_sample_count
+        self.full_capture_timeout_seconds = float(full_capture_timeout_seconds)
+        self._clock = clock
         self.zero_ratio: Optional[float] = None
         self.full_ratio: Optional[float] = None
-        self.awaiting_full = False
+        self._awaiting_full = False
+        self._full_capture_started_at: Optional[float] = None
         self._full_samples: deque[float] = deque(maxlen=full_sample_count)
+
+    @property
+    def awaiting_full(self) -> bool:
+        """Whether post-fill samples are still allowed to delay a layer switch."""
+        if (
+            self._awaiting_full
+            and self._full_capture_started_at is not None
+            and self._clock() - self._full_capture_started_at
+            >= self.full_capture_timeout_seconds
+        ):
+            # Display calibration must never block physical scheduling forever.
+            # If the surface cannot be detected after a refill, abandon this
+            # capture and let the camera move to the next layer.
+            self._awaiting_full = False
+            self._full_capture_started_at = None
+            self._full_samples.clear()
+        return self._awaiting_full
 
     @staticmethod
     def _clamp(fill_ratio: float) -> float:
@@ -146,20 +173,23 @@ class LiquidLevelDisplayCalibration:
     def reset(self) -> None:
         self.zero_ratio = None
         self.full_ratio = None
-        self.awaiting_full = False
+        self._awaiting_full = False
+        self._full_capture_started_at = None
         self._full_samples.clear()
 
     def mark_trigger(self, fill_ratio: Optional[float]) -> None:
         """Record the liquid height that started this refill as display 0%."""
         self.zero_ratio = 0.0 if fill_ratio is None else self._clamp(fill_ratio)
-        self.awaiting_full = False
+        self._awaiting_full = False
+        self._full_capture_started_at = None
         self._full_samples.clear()
 
     def mark_addition_complete(self) -> None:
         """Start capturing 100% only after the entire right-arm line returns."""
         if self.zero_ratio is None:
             return
-        self.awaiting_full = True
+        self._awaiting_full = True
+        self._full_capture_started_at = self._clock()
         self._full_samples.clear()
 
     def update(self, fill_ratio: Optional[float], accepted: bool = False) -> Optional[float]:
@@ -173,7 +203,8 @@ class LiquidLevelDisplayCalibration:
                     candidate = float(statistics.median(self._full_samples))
                     if self.zero_ratio is not None and candidate > self.zero_ratio:
                         self.full_ratio = candidate
-                        self.awaiting_full = False
+                        self._awaiting_full = False
+                        self._full_capture_started_at = None
                         self._full_samples.clear()
                         return 1.0
             return 0.0

@@ -62,6 +62,24 @@ class LiquidLevelStabilizerTests(unittest.TestCase):
 
 
 class LiquidLevelDisplayCalibrationTests(unittest.TestCase):
+    def test_missing_post_fill_level_times_out_and_releases_layer_switch(self):
+        now = [10.0]
+        calibration = LiquidLevelDisplayCalibration(
+            full_sample_count=5,
+            full_capture_timeout_seconds=3.0,
+            clock=lambda: now[0],
+        )
+        calibration.mark_trigger(0.30)
+        calibration.mark_addition_complete()
+
+        self.assertEqual(calibration.update(None, accepted=False), 0.0)
+        now[0] = 12.99
+        self.assertTrue(calibration.awaiting_full)
+
+        now[0] = 13.0
+        self.assertFalse(calibration.awaiting_full)
+        self.assertEqual(calibration.update(None, accepted=False), 0.0)
+
     def test_trigger_is_zero_and_completed_refill_is_one_hundred_percent(self):
         calibration = LiquidLevelDisplayCalibration(full_sample_count=5)
         self.assertEqual(calibration.update(0.45, accepted=True), 0.45)

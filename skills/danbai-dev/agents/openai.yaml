@@ -1,0 +1,4 @@
+interface:
+  display_name: "Danbai 工程开发"
+  short_description: "安全开发和排查试管液位检测、相机与双机械臂控制工程"
+  default_prompt: "使用 $danbai-dev 在此工程中安全地实现、排查或审查一个功能。"
