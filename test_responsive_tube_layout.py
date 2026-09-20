@@ -109,6 +109,34 @@ class ResponsiveTubeLayoutTests(unittest.TestCase):
             self.window.camera_column.contentsRect().bottom(),
         )
 
+    def test_primary_liquid_detection_camera_is_visually_dominant(self):
+        self.assertEqual(self.window.primary_camera_title.text(), "主液位检测 · 实时画面")
+        self.assertEqual(self.window.camera_column_layout.rowStretch(0), 2)
+        self.assertEqual(self.window.camera_column_layout.rowStretch(1), 1)
+        self.assertEqual(self.window.camera_column_layout.columnStretch(0), 1)
+        self.assertEqual(self.window.camera_column_layout.columnStretch(1), 1)
+        self.assertEqual(
+            self.window.camera_column_layout.getItemPosition(0), (0, 0, 1, 2)
+        )
+        self.assertEqual(
+            self.window.camera_column_layout.getItemPosition(1), (1, 0, 1, 1)
+        )
+        self.assertEqual(
+            self.window.camera_column_layout.getItemPosition(2), (1, 1, 1, 1)
+        )
+
+        self.window.resize(960, 700)
+        self.window.show()
+        self.app.processEvents()
+        camera_panels = [
+            self.window.camera_column_layout.itemAt(index).widget()
+            for index in range(3)
+        ]
+        self.assertGreater(camera_panels[0].height(), camera_panels[1].height())
+        self.assertGreater(camera_panels[0].height(), camera_panels[2].height())
+        self.assertGreater(camera_panels[0].width(), camera_panels[1].width())
+        self.assertEqual(camera_panels[1].width(), camera_panels[2].width())
+
     def test_all_camera_frames_fit_inside_their_image_labels_without_cropping(self):
         self.window.resize(960, 600)
         self.window.show()

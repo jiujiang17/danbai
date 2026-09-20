@@ -1383,12 +1383,14 @@ class RuntimeGui(QMainWindow):
         camera_group = QFrame()
         camera_group.setObjectName("card")
         camera_group.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.primary_camera_group = camera_group
         camera_layout = QVBoxLayout(camera_group)
         camera_layout.setContentsMargins(10, 8, 10, 8)
         camera_layout.setSpacing(5)
         camera_title_row = QHBoxLayout()
-        camera_title = QLabel("摄像头实时画面")
+        camera_title = QLabel("主液位检测 · 实时画面")
         camera_title.setObjectName("cardTitle")
+        self.primary_camera_title = camera_title
         camera_title_row.addWidget(camera_title)
         camera_title_row.addStretch()
         self.choose_camera_button = QPushButton("选择相机")
@@ -1453,16 +1455,23 @@ class RuntimeGui(QMainWindow):
 
         self.camera_column = QWidget()
         self.camera_column.setMinimumWidth(300)
-        self.camera_column_layout = QVBoxLayout(self.camera_column)
+        self.camera_column_layout = QGridLayout(self.camera_column)
         self.camera_column_layout.setContentsMargins(0, 0, 6, 0)
-        self.camera_column_layout.setSpacing(8)
-        self.camera_column_layout.addWidget(camera_group, 1)
+        self.camera_column_layout.setHorizontalSpacing(8)
+        self.camera_column_layout.setVerticalSpacing(8)
+        # The main liquid-level camera spans the full first row.  The two
+        # fixed layer cameras share the second row as equal auxiliary views.
+        self.camera_column_layout.addWidget(camera_group, 0, 0, 1, 2)
         self.camera_column_layout.addWidget(
-            self._make_layer_detection_preview(0, "第一层检测 · T1–T5"), 1
+            self._make_layer_detection_preview(0, "第一层检测 · T1–T5"), 1, 0
         )
         self.camera_column_layout.addWidget(
-            self._make_layer_detection_preview(5, "第二层检测 · T6–T10"), 1
+            self._make_layer_detection_preview(5, "第二层检测 · T6–T10"), 1, 1
         )
+        self.camera_column_layout.setRowStretch(0, 2)
+        self.camera_column_layout.setRowStretch(1, 1)
+        self.camera_column_layout.setColumnStretch(0, 1)
+        self.camera_column_layout.setColumnStretch(1, 1)
         self.monitor_splitter.addWidget(self.camera_column)
 
         task_group = QFrame()
