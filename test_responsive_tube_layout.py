@@ -6,11 +6,13 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import numpy as np
+
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QImage
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QSizePolicy
 
 import gui
 
@@ -45,15 +47,40 @@ class ResponsiveTubeLayoutTests(unittest.TestCase):
         self.assertIn("12px", self.window.tube_level_labels[1].styleSheet())
         self.assertEqual(self.window.tube_grid_container.minimumHeight(), 408)
 
-    def test_wide_mode_keeps_five_columns_and_scales_content_up(self):
+    def test_wide_mode_uses_more_rows_and_scales_content_up(self):
         self.window._apply_tube_layout_mode("wide")
 
-        self.assertEqual(self.window.tubes_grid.getItemPosition(5)[0:2], (1, 0))
+        self.assertEqual(self.window.tubes_grid.getItemPosition(4)[0:2], (1, 0))
         self.assertEqual(self.window.tube_level_indicators[1].size().width(), 64)
         self.assertEqual(self.window.tube_level_indicators[1].size().height(), 112)
         self.assertIn("17px", self.window.tube_number_labels[1].styleSheet())
         self.assertIn("14px", self.window.tube_level_labels[1].styleSheet())
-        self.assertEqual(self.window.tube_grid_container.minimumHeight(), 276)
+        self.assertEqual(self.window.tube_grid_container.minimumHeight(), 420)
+        self.assertEqual(
+            [self.window.tubes_grid.rowStretch(row) for row in range(4)],
+            [1, 1, 1, 0],
+        )
+
+    def test_tube_rows_expand_to_fill_the_information_panel(self):
+        self.window.resize(1600, 800)
+        self.window.show()
+        self.app.processEvents()
+        self.window._update_tube_layout()
+        self.app.processEvents()
+
+        columns = 4
+        last_row = (len(self.window.tube_cards) - 1) // columns
+        last_row_cards = [
+            card
+            for index, card in enumerate(self.window.tube_cards.values())
+            if index // columns == last_row
+        ]
+        self.assertTrue(all(card.sizePolicy().verticalPolicy() == QSizePolicy.Policy.Expanding for card in last_row_cards))
+        self.assertLessEqual(
+            self.window.tube_grid_container.contentsRect().bottom()
+            - max(card.geometry().bottom() for card in last_row_cards),
+            2,
+        )
 
     def test_three_camera_views_have_independent_settings_menus(self):
         self.assertEqual(self.window.primary_settings_button.text(), "设置")
@@ -67,16 +94,34 @@ class ResponsiveTubeLayoutTests(unittest.TestCase):
         self.assertTrue(
             all(
                 [action.text() for action in button.menu().actions()]
-                == ["曝光设置", "试管框选"]
+                == ["曝光设置"]
                 for button in self.window.layer_detection_settings_buttons.values()
             )
         )
         with patch.object(self.window, "open_camera_exposure_settings") as exposure:
             self.window.primary_settings_button.menu().actions()[0].trigger()
             exposure.assert_called_once_with(None)
-        with patch.object(self.window, "select_camera_tube_rois") as select_rois:
-            self.window.layer_detection_settings_buttons[5].menu().actions()[1].trigger()
-            select_rois.assert_called_once_with(5)
+        with patch.object(self.window, "open_camera_exposure_settings") as exposure:
+            self.window.layer_detection_settings_buttons[5].menu().actions()[0].trigger()
+            exposure.assert_called_once_with(5)
+
+    def test_auxiliary_cameras_refresh_every_tick_without_detection(self):
+        streams = tuple(self.window.layer_detection_captures.values())
+        frame = np.zeros((48, 64, 3), dtype=np.uint8)
+        with patch.object(
+            streams[0], "snapshot", return_value=(frame, "已连接")
+        ) as first_snapshot, patch.object(
+            streams[1], "snapshot", return_value=(frame, "已连接")
+        ) as second_snapshot, patch.object(
+            self.window,
+            "_annotate_layer_detection_frame",
+            side_effect=AssertionError("auxiliary preview must not run detection"),
+        ):
+            self.window._refresh_layer_detection_previews()
+            self.window._refresh_layer_detection_previews()
+
+        self.assertEqual(first_snapshot.call_count, 2)
+        self.assertEqual(second_snapshot.call_count, 2)
 
     def test_camera_column_and_tube_information_are_horizontally_resizable(self):
         self.assertEqual(

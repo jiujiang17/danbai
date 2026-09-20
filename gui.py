@@ -794,7 +794,6 @@ class RuntimeGui(QMainWindow):
         self.layer_detection_stabilizers = {
             line_number: LiquidLevelStabilizer() for line_number in range(1, 11)
         }
-        self._next_layer_detection_refresh_at = 0.0
         self.reagent_addition_rounds: dict[int, list[str]] = {tube: [] for tube in range(1, 11)}
         self.reagent_addition_snapshots = self._load_reagent_addition_snapshots()
         self.coordinate_point_names = list(FIXED_POINT_NAMES)
@@ -1114,10 +1113,7 @@ class RuntimeGui(QMainWindow):
         return result
 
     def _refresh_layer_detection_previews(self, force: bool = False) -> None:
-        now = time.monotonic()
-        if not force and now < self._next_layer_detection_refresh_at:
-            return
-        self._next_layer_detection_refresh_at = now + 0.15
+        """Display raw auxiliary frames on every 50 ms GUI timer tick."""
         for layer_offset, stream in self.layer_detection_captures.items():
             frame, status = stream.snapshot()
             status_label = self.layer_detection_status_labels.get(layer_offset)
@@ -1131,8 +1127,7 @@ class RuntimeGui(QMainWindow):
                 image_label.clear()
                 image_label.setText(status)
                 continue
-            annotated = self._annotate_layer_detection_frame(frame, layer_offset)
-            self.layer_detection_images[layer_offset] = _qimage_from_bgr(annotated)
+            self.layer_detection_images[layer_offset] = _qimage_from_bgr(frame)
             self._render_layer_detection_image(layer_offset)
 
     def _render_layer_detection_image(self, layer_offset: int) -> None:
@@ -1463,10 +1458,10 @@ class RuntimeGui(QMainWindow):
         # fixed layer cameras share the second row as equal auxiliary views.
         self.camera_column_layout.addWidget(camera_group, 0, 0, 1, 2)
         self.camera_column_layout.addWidget(
-            self._make_layer_detection_preview(0, "第一层检测 · T1–T5"), 1, 0
+            self._make_layer_detection_preview(0, "第一层画面 · T1–T5"), 1, 0
         )
         self.camera_column_layout.addWidget(
-            self._make_layer_detection_preview(5, "第二层检测 · T6–T10"), 1, 1
+            self._make_layer_detection_preview(5, "第二层画面 · T6–T10"), 1, 1
         )
         self.camera_column_layout.setRowStretch(0, 2)
         self.camera_column_layout.setRowStretch(1, 1)
@@ -1509,13 +1504,12 @@ class RuntimeGui(QMainWindow):
         self.tube_grid_container = QWidget()
         self.tube_grid_container.setStyleSheet("background: transparent;")
         self.tube_grid_container.setSizePolicy(
-            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding
         )
         self.tubes_grid = QGridLayout(self.tube_grid_container)
         self.tubes_grid.setContentsMargins(0, 0, 0, 0)
         self.tubes_grid.setHorizontalSpacing(10)
         self.tubes_grid.setVerticalSpacing(10)
-        self.tubes_grid.setAlignment(Qt.AlignmentFlag.AlignTop)
         self.tube_scroll_area = QScrollArea()
         self.tube_scroll_area.setFrameShape(QFrame.Shape.NoFrame)
         self.tube_scroll_area.setWidgetResizable(True)
@@ -1534,14 +1528,15 @@ class RuntimeGui(QMainWindow):
             tube_item = RunningTubeCard()
             tube_item.setObjectName("tubeItem")
             tube_item.setMinimumHeight(112)
-            tube_item.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+            tube_item.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
             tube_layout = QHBoxLayout(tube_item)
             tube_layout.setContentsMargins(10, 8, 10, 8)
             tube_layout.setSpacing(8)
             level_indicator = LiquidTubeIndicator(tube_item)
-            tube_layout.addWidget(level_indicator, 0, Qt.AlignmentFlag.AlignTop)
+            tube_layout.addWidget(level_indicator, 0, Qt.AlignmentFlag.AlignVCenter)
             text_layout = QVBoxLayout()
             text_layout.setSpacing(2)
+            text_layout.setAlignment(Qt.AlignmentFlag.AlignVCenter)
             tube_number = QLabel(f"试管 {index + 1:02d}")
             tube_number.setObjectName("tubeNumber")
             text_layout.addWidget(tube_number)
@@ -1634,10 +1629,11 @@ class RuntimeGui(QMainWindow):
             "曝光设置",
             lambda _checked=False, offset=layer_offset: self.open_camera_exposure_settings(offset),
         )
-        menu.addAction(
-            "试管框选",
-            lambda _checked=False, offset=layer_offset: self.select_camera_tube_rois(offset),
-        )
+        if layer_offset is None:
+            menu.addAction(
+                "试管框选",
+                lambda _checked=False, offset=layer_offset: self.select_camera_tube_rois(offset),
+            )
         button.setMenu(menu)
         return button
 
@@ -1670,12 +1666,12 @@ class RuntimeGui(QMainWindow):
             return
         configurations = {
             "wide": {
-                "columns": 5, "indicator": (64, 112), "card_height": 132,
+                "columns": 4, "indicator": (64, 112), "card_height": 132,
                 "number_font": 17, "text_font": 14, "margins": (12, 10, 12, 10),
                 "card_spacing": 10, "grid_spacing": 12,
             },
             "standard": {
-                "columns": 5, "indicator": (54, 94), "card_height": 112,
+                "columns": 4, "indicator": (54, 94), "card_height": 112,
                 "number_font": 15, "text_font": 13, "margins": (10, 8, 10, 8),
                 "card_spacing": 8, "grid_spacing": 10,
             },
@@ -1694,14 +1690,13 @@ class RuntimeGui(QMainWindow):
             self.tubes_grid.takeAt(0)
         for column in range(5):
             self.tubes_grid.setColumnStretch(column, 1 if column < columns else 0)
-        for row in range(4):
-            self.tubes_grid.setRowStretch(row, 0)
         self.tubes_grid.setHorizontalSpacing(configuration["grid_spacing"])
         self.tubes_grid.setVerticalSpacing(configuration["grid_spacing"])
 
         for offset, tube_number in enumerate(sorted(self.tube_cards)):
             card = self.tube_cards[tube_number]
-            card.setFixedHeight(configuration["card_height"])
+            card.setMinimumHeight(configuration["card_height"])
+            card.setMaximumHeight(16777215)
             layout = self.tube_card_layouts[tube_number]
             layout.setContentsMargins(*configuration["margins"])
             layout.setSpacing(configuration["card_spacing"])
@@ -1719,6 +1714,8 @@ class RuntimeGui(QMainWindow):
                 self._set_label_pixel_size(label, configuration["text_font"])
             self.tubes_grid.addWidget(card, offset // columns, offset % columns)
         rows = (len(self.tube_cards) + columns - 1) // columns
+        for row in range(4):
+            self.tubes_grid.setRowStretch(row, 1 if row < rows else 0)
         required_height = (
             rows * configuration["card_height"]
             + max(0, rows - 1) * configuration["grid_spacing"]
