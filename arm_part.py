@@ -347,7 +347,7 @@ def board_to_real_tubepan(i: int, j: int,location: str,numble:int=1) -> list[flo
         if location == "top":
             return [x, y, origin_z_3, rx_3, ry_3, rz_3]
         elif location == "bottom":
-            return [x, y, origin_z_3 - z_step-0.022, rx_3, ry_3, rz_3]
+            return [x, y, origin_z_3 - z_step-0.0205, rx_3, ry_3, rz_3]
         else:
             raise ValueError("location must be 'top' or 'bottom'")
     if numble==4:
@@ -356,7 +356,7 @@ def board_to_real_tubepan(i: int, j: int,location: str,numble:int=1) -> list[flo
         if location == "top":
             return [x, y, origin_z_4, rx_4, ry_4, rz_4]
         elif location == "bottom":
-            return [x, y, origin_z_4 - z_step-0.022, rx_4, ry_4, rz_4]
+            return [x, y, origin_z_4 - z_step-0.0205, rx_4, ry_4, rz_4]
         else:
             raise ValueError("location must be 'top' or 'bottom'")
 def board_to_real_bottle(i: int, j: int, location: str) -> list[float]:
@@ -383,8 +383,8 @@ def board_to_real_tubejia_left(index: int, location: str) -> list[float]:
         raise ValueError("试管编号必须在 1~10 范围内")
 
     x_origin, y_origin, z_origin, rx_origin, ry_origin, rz_origin = tubejia_left_base_coordinate
-    x_step,y_step,z_step=0.05,0.05,0.26387
-    y_inner=0.053
+    x_step,y_step,z_step=0.0505,0.045,0.26387
+    y_inner=0.055
     z_down=0.027
 
     column = (index - 1) % 5
@@ -779,15 +779,32 @@ if __name__ == "__main__":
         # logger.info(f"到达取试管入口{arm_left.rm_movej([134.324,-19.217,93.518,97.961,123.523,-166.53], 20, 0, 0, 1)}" )
         # logger.info(f"{arm_left.rm_movel([board_to_real_tubepan(tubepan_column, 0, "top", 3)[0], board_to_real_tubepan(tubepan_column, 0, "top", 3)[1]-0.032,
         #                                        board_to_real_tubepan(tubepan_column, 0, "top", 3)[2],3.052,1.43,1.489], 20, 0, 0, 1)}" )
-        # logger.info(arm_right.rm_movel(board_to_real_qingtou(0,0,"middle"), 20, 0, 0, 1))
+        # logger.info(arm_right.rm_movel(board_to_real_qingtou(0,8,"middle"), 20, 0, 0, 1))
         # logger.info(arm_right.rm_movel(board_to_real_bottle(0,0,"top"), 20, 0, 0, 1))
-        # line_12()
+        line_15()
         # logger.info(f"到达试管放置位出口{arm_left.rm_movel(board_to_real_tubepan(0,0, "bottom", 4), 20, 0, 0, 1)}")
-        send_modbus_rtu_data(data_hex=gun_command["夹爪初始化"])
-        time.sleep(1)
-        send_modbus_rtu_data(data_hex=gun_command["夹取"])
-        time.sleep(1)
-        send_modbus_rtu_data(data_hex=gun_command["电机复位"])
-        pass
+        # send_modbus_rtu_data(data_hex=gun_command["夹爪初始化"])
+        # time.sleep(1)
+        # send_modbus_rtu_data(data_hex=gun_command["夹取"])
+        # time.sleep(1)
+        # send_modbus_rtu_data(data_hex=gun_command["电机复位"])
+        # arm_left.rm_movel(board_to_real_tubejia_left(10,"front"),20,0,0,1)
+        # arm_left.rm_movel(board_to_real_tubejia_left(10,"inner_up"),20,0,0,1)
+        # send_modbus_rtu_data(data_hex=gun_command["夹取"])
+        # time.sleep(1)
+        x,y=0,0
+        # send_modbus_rtu_data(data_hex=gun_command["松开"])
+        # # time.sleep(1)
+        # logger.info(f"到达取试管入口{arm_left.rm_movej([-69.113,23.429,-100.645,103.495,-118.852,21.402], 20, 0, 0, 1)}" )
+        # logger.info(arm_left.rm_movel([board_to_real_tubepan(x,y, "top", 3)[0], board_to_real_tubepan(x,y, "top", 3)[1]-0.03,
+        #                                 board_to_real_tubepan(x,y, "top", 3)[2],board_to_real_tubepan(x,y, "top", 3)[3],board_to_real_tubepan(x,y, "top", 3)[4],board_to_real_tubepan(x,y, "top", 3)[5]],  20, 0, 0, 1))
+        # logger.info(arm_left.rm_movel(board_to_real_tubepan(x,y, "top", 3), 20, 0, 0, 1))
+        # logger.info(arm_left.rm_movel(board_to_real_tubepan(x,y, "bottom", 3), 20, 0, 0, 1))
+        # send_modbus_rtu_data(data_hex=gun_command["夹取"])
+        # time.sleep(1)
+        # logger.info(arm_left.rm_movel(board_to_real_tubepan(x,y, "top", 3), 20, 0, 0, 1))
+        # logger.info(arm_left.rm_movel(board_to_real_tubepan(x,y, "top", 3), 20, 0, 0, 1))
+        # logger.info(arm_left.rm_movel([board_to_real_tubepan(x,y, "top", 3)[0], board_to_real_tubepan(x,y, "top", 3)[1]-0.03,
+        #                                 board_to_real_tubepan(x,y, "top", 3)[2],board_to_real_tubepan(x,y, "top", 3)[3],board_to_real_tubepan(x,y, "top", 3)[4],board_to_real_tubepan(x,y, "top", 3)[5]],  20, 0, 0, 1))        
     finally:
         arm_right.rm_delete_robot_arm()

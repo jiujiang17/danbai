@@ -1,116 +1,191 @@
 {
   "source": "0",
   "arm_mode": "real",
-  "frame_index": 61028,
+  "frame_index": 53676,
   "limit_ratio": 0.3,
   "low_duration_seconds": 5.0,
   "left_arm_queue_delay_seconds": 5.0,
   "min_confidence": 0.2,
-  "panel": null,
+  "panel": [
+    108,
+    102,
+    439,
+    131
+  ],
   "tube_lines": [
-    1,
-    2,
-    3,
-    4,
-    5
+    6,
+    7,
+    8,
+    9,
+    10
   ],
   "normalized_tube_rois": [
     [
-      0.014563106796116505,
-      0.018518518518518517,
-      0.13592233009708737,
-      0.9814814814814815
+      0.015053763440860216,
+      0.03225806451612903,
+      0.13333333333333333,
+      0.9596774193548387
     ],
     [
-      0.21844660194174756,
-      0.018518518518518517,
-      0.12864077669902912,
-      0.9722222222222222
+      0.2172043010752688,
+      0.03225806451612903,
+      0.13118279569892474,
+      0.9516129032258065
     ],
     [
-      0.4223300970873786,
-      0.037037037037037035,
-      0.13106796116504854,
-      0.9629629629629629
+      0.4344086021505376,
+      0.024193548387096774,
+      0.12043010752688173,
+      0.967741935483871
     ],
     [
-      0.6286407766990292,
-      0.0,
-      0.13349514563106796,
-      0.9814814814814815
+      0.6473118279569893,
+      0.04838709677419355,
+      0.11827956989247312,
+      0.9274193548387096
     ],
     [
-      0.8300970873786407,
-      0.027777777777777776,
-      0.1407766990291262,
-      0.9722222222222222
+      0.8494623655913979,
+      0.04032258064516129,
+      0.13333333333333333,
+      0.9274193548387096
     ]
   ],
   "tubes": [
     {
-      "tube_index": 1,
+      "tube_index": 6,
       "roi": [
-        114,
-        156,
-        56,
-        106
+        115,
+        106,
+        59,
+        126
       ],
+      "liquid_y": 203,
+      "fill_ratio": 0.25,
+      "confidence": 0.0,
       "recognition_paused": true,
-      "action_state": "WAITING FOR CAMERA POSITION",
+      "action_state": "RUNNING",
       "action_error": null,
-      "panel_detected": null
+      "limit_reached": false,
+      "raw_liquid_y": null,
+      "raw_fill_ratio": null,
+      "raw_reliable": false,
+      "stable_fill_ratio": 0.25,
+      "result_accepted": false,
+      "stabilization_reason": "holding_last_stable",
+      "display_fill_ratio": 0.0,
+      "display_zero_ratio": 0.25,
+      "display_full_ratio": null,
+      "display_full_capture_pending": false,
+      "panel_detected": true
     },
     {
-      "tube_index": 2,
+      "tube_index": 7,
       "roi": [
-        198,
-        156,
-        53,
-        105
-      ],
-      "recognition_paused": true,
-      "action_state": "WAITING FOR CAMERA POSITION",
-      "action_error": null,
-      "panel_detected": null
-    },
-    {
-      "tube_index": 3,
-      "roi": [
-        282,
-        158,
-        54,
-        104
-      ],
-      "recognition_paused": true,
-      "action_state": "WAITING FOR CAMERA POSITION",
-      "action_error": null,
-      "panel_detected": null
-    },
-    {
-      "tube_index": 4,
-      "roi": [
-        367,
-        154,
-        55,
-        106
-      ],
-      "recognition_paused": true,
-      "action_state": "WAITING FOR CAMERA POSITION",
-      "action_error": null,
-      "panel_detected": null
-    },
-    {
-      "tube_index": 5,
-      "roi": [
-        450,
-        157,
+        203,
+        106,
         58,
-        105
+        125
       ],
-      "recognition_paused": true,
-      "action_state": "WAITING FOR CAMERA POSITION",
+      "liquid_y": 195,
+      "fill_ratio": 0.288,
+      "confidence": 1.0,
+      "recognition_paused": false,
+      "action_state": "IDLE",
       "action_error": null,
-      "panel_detected": null
+      "limit_reached": false,
+      "raw_liquid_y": 195,
+      "raw_fill_ratio": 0.288,
+      "raw_reliable": true,
+      "stable_fill_ratio": 0.288,
+      "result_accepted": true,
+      "stabilization_reason": "median_update",
+      "display_fill_ratio": 0.3728888888888888,
+      "display_zero_ratio": 0.23387096774193547,
+      "display_full_ratio": 0.3790322580645161,
+      "display_full_capture_pending": false,
+      "panel_detected": true
+    },
+    {
+      "tube_index": 8,
+      "roi": [
+        299,
+        105,
+        53,
+        127
+      ],
+      "liquid_y": 203,
+      "fill_ratio": 0.2283464566929134,
+      "confidence": 1.0,
+      "recognition_paused": false,
+      "action_state": "IDLE",
+      "action_error": null,
+      "limit_reached": false,
+      "raw_liquid_y": 203,
+      "raw_fill_ratio": 0.2283464566929134,
+      "raw_reliable": true,
+      "stable_fill_ratio": 0.2283464566929134,
+      "result_accepted": true,
+      "stabilization_reason": "median_update",
+      "display_fill_ratio": 0.7435897435897436,
+      "display_zero_ratio": 0.0,
+      "display_full_ratio": 0.30708661417322836,
+      "display_full_capture_pending": false,
+      "panel_detected": true
+    },
+    {
+      "tube_index": 9,
+      "roi": [
+        392,
+        108,
+        52,
+        121
+      ],
+      "liquid_y": null,
+      "fill_ratio": null,
+      "confidence": 0.0,
+      "recognition_paused": false,
+      "action_state": "IDLE",
+      "action_error": null,
+      "limit_reached": false,
+      "raw_liquid_y": null,
+      "raw_fill_ratio": null,
+      "raw_reliable": false,
+      "stable_fill_ratio": null,
+      "result_accepted": false,
+      "stabilization_reason": "unreliable_timeout",
+      "display_fill_ratio": null,
+      "display_zero_ratio": 0.0,
+      "display_full_ratio": 0.24793388429752067,
+      "display_full_capture_pending": false,
+      "panel_detected": true
+    },
+    {
+      "tube_index": 10,
+      "roi": [
+        481,
+        107,
+        59,
+        121
+      ],
+      "liquid_y": null,
+      "fill_ratio": null,
+      "confidence": 0.0,
+      "recognition_paused": false,
+      "action_state": "IDLE",
+      "action_error": null,
+      "limit_reached": false,
+      "raw_liquid_y": null,
+      "raw_fill_ratio": null,
+      "raw_reliable": false,
+      "stable_fill_ratio": null,
+      "result_accepted": false,
+      "stabilization_reason": "unreliable_timeout",
+      "display_fill_ratio": null,
+      "display_zero_ratio": 0.0,
+      "display_full_ratio": 0.23577235772357724,
+      "display_full_capture_pending": false,
+      "panel_detected": true
     }
   ]
 }
