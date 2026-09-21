@@ -3,9 +3,9 @@
 ## 入口与依赖
 
 - `main.py`：四路/十路试管液位运行入口，连接 GUI、相机、视觉稳定器、动作队列和结果 JSON。默认 `--gui --arm-mode real`，因此自动化验证必须显式传 `--arm-mode virtual`。
-- `gui.py`：PySide6 运行界面、ROI/坐标/试剂/检测设置、三路相机画面和手动点位交互。直接运行只查看和编辑界面，不会自行加载 `xiao.py`。
+- `gui.py`：PySide6 运行界面、ROI/坐标/试剂/检测设置、三路相机画面和手动点位交互。直接运行只查看和编辑界面，不会自行加载 `arm_part.py`。
 - `vision_functions.py`：液面检测、ROI 与背光板坐标换算、稳定/显示校准、动作调度器、绘制和 JSON 输出。
-- `xiao.py`：真实设备动作。模块导入阶段读取已应用坐标与 `.env`，实例化 SDK 并连接左右机械臂；线路内部还会访问串口设备。
+- `arm_part.py`：真实设备动作。模块导入阶段读取已应用坐标与 `.env`，实例化 SDK 并连接左右机械臂；线路内部还会访问串口设备。
 - `camera_backend.py`：Windows/Linux 的 OpenCV 后端选择及曝光值转换。
 - `camera_picker.py`：相机扫描、缩略图、实时预览、切换和重连。
 - `arm_speed_settings.py`：不加载硬件即可读取/原子保存四项机械臂速度。
@@ -21,7 +21,7 @@
 - `vision_json/detection_settings.json`：液位阈值、低液位持续时间、层切换时间、左臂队列延迟和二次吸液量。
 - `vision_json/tube_rois.json`：版本化的命名 ROI 记录；包含活动记录 ID、1–10 号试管、上下层、绝对 ROI、背光板归一化 ROI、帧尺寸及截图文件名。
 - `vision_json/reagents.json`：试剂盘位置与显示名称。
-- `points_json/coordinate_points.json`：GUI 坐标记录和已应用记录；`xiao.py` 要求九个命名基准点完整存在。
+- `points_json/coordinate_points.json`：GUI 坐标记录和已应用记录；`arm_part.py` 要求九个命名基准点完整存在。
 - `points_json/coordinate_history.json` 与 `points_json/archives/`：坐标变更历史及归档。
 - `output/four_tube_line_control.json`：供上位机读取和追溯的运行状态输出。
 - `log/reagent_addition_history.json`、`app.log`、`log/app.log`：运行历史和日志；通常不应作为功能实现输入。
@@ -39,11 +39,11 @@
 
 ## 测试路由
 
-- `test_liquid_level_stabilizer.py`：稳定器、跳变确认、缺失保持、阈值回滞、补液显示校准。
-- `test_camera_picker.py`：跨平台后端、资源释放、切换竞态、重连、曝光、无相机启动和虚拟模式整合。
-- `test_responsive_tube_layout.py`：响应式布局、三相机视图、固定相机 ROI 和试剂名转义。
-- `test_layer_tube_info_retention.py`：上下层切换时非活动层信息保留。
-- `test_arm_speeds.py`、`test_arm_speed_settings.py`：速度解析、原子保存及动作速度传递；使用假 SDK，不能改成真实连接测试。
-- `test_secondary_aspiration_settings.py`：1–10 ml 校验、GUI 持久化及分批吸液动作。
+- `tests/vision/test_liquid_level_stabilizer.py`：稳定器、跳变确认、缺失保持、阈值回滞、补液显示校准。
+- `tests/camera/test_camera_picker.py`：跨平台后端、资源释放、切换竞态、重连、曝光、无相机启动和虚拟模式整合。
+- `tests/gui/test_responsive_tube_layout.py`：响应式布局、三相机视图、固定相机 ROI 和试剂名转义。
+- `tests/gui/test_layer_tube_info_retention.py`：上下层切换时非活动层信息保留。
+- `tests/hardware/test_arm_speeds.py`、`tests/hardware/test_arm_speed_settings.py`：速度解析、原子保存及动作速度传递；使用假 SDK，不能改成真实连接测试。
+- `tests/hardware/test_secondary_aspiration_settings.py`：1–10 ml 校验、GUI 持久化及分批吸液动作。
 
 新增行为时把测试放到最接近的现有文件；只有形成新的独立子系统时才新建测试模块。

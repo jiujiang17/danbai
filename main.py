@@ -25,7 +25,7 @@ from vision_functions import (
     fit_for_display,
     load_saved_tube_rois,
     load_saved_tube_panel_rois,
-    load_xiao_line_functions,
+    load_arm_part_line_functions,
     load_virtual_line_functions,
     liquid_level_is_safe,
     open_capture,
@@ -116,25 +116,25 @@ def main() -> None:
     # Manual point movement is a robot concern, not a camera concern.  Bind
     # these callbacks as soon as the GUI exists and connect the real arms only
     # when a manual or automatic action first needs them.
-    xiao_module = None
+    arm_part_module = None
     all_actions = None
     worker = None
     robot_load_lock = threading.Lock()
 
     def ensure_real_robot_runtime():
-        nonlocal xiao_module, all_actions
+        nonlocal arm_part_module, all_actions
         with robot_load_lock:
-            if xiao_module is None:
-                xiao_module, all_actions = load_xiao_line_functions()
-        return xiao_module, all_actions
+            if arm_part_module is None:
+                arm_part_module, all_actions = load_arm_part_line_functions()
+        return arm_part_module, all_actions
 
     def release_robot_arms() -> None:
         """Release robot connections that were opened by manual or automatic use."""
-        if xiao_module is None:
+        if arm_part_module is None:
             return
         released: set[int] = set()
         for attribute in ("arm_right", "arm_left", "arm"):
-            robot_arm = getattr(xiao_module, attribute, None)
+            robot_arm = getattr(arm_part_module, attribute, None)
             if robot_arm is None or id(robot_arm) in released:
                 continue
             released.add(id(robot_arm))
@@ -146,7 +146,7 @@ def main() -> None:
                 raise RuntimeError("仍有试管任务正在执行或等待执行，请等待其完成后再运行点位。")
             module, _ = ensure_real_robot_runtime()
             # Automatic dispatch remains paused, but a confirmed manual point
-            # must be allowed through xiao.py's per-command pause gate.
+            # must be allowed through arm_part.py's per-command pause gate.
             module.set_robot_command_paused(False)
             try:
                 return getattr(module, method_name)(point_name, values)
@@ -268,7 +268,7 @@ def main() -> None:
         all_actions = load_virtual_line_functions()
         print("Virtual arm mode enabled: robot and Modbus hardware will not be accessed.", flush=True)
     else:
-        xiao_module, all_actions = ensure_real_robot_runtime()
+        arm_part_module, all_actions = ensure_real_robot_runtime()
 
     def refresh_frame_after_camera_move() -> None:
         """Discard stale pre-move frames before running vision at a new camera pose."""
@@ -286,15 +286,15 @@ def main() -> None:
             frame = next_frame
 
     # The GUI controls the worker's dispatch gate.  For a real arm it also
-    # closes xiao.py's per-command gate, so pausing during a multi-step task
+    # closes arm_part.py's per-command gate, so pausing during a multi-step task
     # prevents the next motion/Modbus instruction from being sent.
     start_paused = runtime_gui is not None and runtime_gui.scheduling_paused
-    if xiao_module is not None:
-        xiao_module.set_robot_command_paused(start_paused)
+    if arm_part_module is not None:
+        arm_part_module.set_robot_command_paused(start_paused)
 
     def on_worker_pause_changed(paused: bool) -> None:
-        if xiao_module is not None:
-            xiao_module.set_robot_command_paused(paused)
+        if arm_part_module is not None:
+            arm_part_module.set_robot_command_paused(paused)
 
     completed_right_lines: queue.SimpleQueue[int] = queue.SimpleQueue()
 
@@ -311,7 +311,7 @@ def main() -> None:
         all_actions,
         start_paused=start_paused,
         pause_callback=on_worker_pause_changed,
-        task_detail_provider=xiao_module.next_bottle_reagent if xiao_module is not None else None,
+        task_detail_provider=arm_part_module.next_bottle_reagent if arm_part_module is not None else None,
         completion_callback=on_right_action_completed,
         left_arm_queue_delay_provider=(
             lambda: runtime_gui.left_arm_queue_delay_seconds
@@ -449,8 +449,8 @@ def main() -> None:
             )
             if automatic_layer_control:
                 if not camera_layer_positioned:
-                    if xiao_module is not None:
-                        xiao_module.move_camera_to_tube_layer(active_layer_offset)
+                    if arm_part_module is not None:
+                        arm_part_module.move_camera_to_tube_layer(active_layer_offset)
                         refresh_frame_after_camera_move()
                     camera_layer_positioned = True
                     layer_entered_at = now
@@ -484,8 +484,8 @@ def main() -> None:
                             if next_layer_offset < line_number <= next_layer_offset + 5
                         ]
                         if next_line_numbers:
-                            if xiao_module is not None:
-                                xiao_module.move_camera_to_tube_layer(next_layer_offset)
+                            if arm_part_module is not None:
+                                arm_part_module.move_camera_to_tube_layer(next_layer_offset)
                                 refresh_frame_after_camera_move()
                             active_layer_offset = next_layer_offset
                             runtime_gui.set_active_camera_layer(active_layer_offset)

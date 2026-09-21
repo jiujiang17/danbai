@@ -1,0 +1,4 @@
+interface:
+  display_name: "PySide6 响应式 GUI"
+  short_description: "设计并验证多画面、可伸缩的 PySide6 桌面界面"
+  default_prompt: "使用 $pyside6-responsive-gui 设计、重构或检查这个 PySide6 界面。"

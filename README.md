@@ -80,8 +80,14 @@ Linux 需要系统识别相机并允许当前用户访问对应的 `/dev/video*`
 扫描和采集在后台执行；个别驱动连接等待较久时界面仍可响应，
 但后续相机操作需等当前驱动调用返回。命令行模式 `--no-gui` 仍直接使用传入的视频来源。
 
-无需真实硬件的回归测试：
+完整的无硬件回归测试：
 
 ```powershell
-.\.venv\Scripts\python.exe -m unittest test_camera_picker -v
+.\.venv\Scripts\python.exe -m unittest discover -s tests -t . -v
+```
+
+只运行相机测试：
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest tests.camera.test_camera_picker -v
 ```

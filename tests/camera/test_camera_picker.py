@@ -1,4 +1,4 @@
-"""Hardware-free regression checks: .venv/Scripts/python -m unittest test_camera_picker."""
+"""Hardware-free checks: .venv/Scripts/python -m unittest tests.camera.test_camera_picker."""
 
 import os
 import tempfile
@@ -251,7 +251,7 @@ class CameraTests(unittest.TestCase):
                 with patch.object(gui, "CameraStream", lambda backend: self.stream), \
                      patch.object(gui, "RuntimeGui", build), \
                      patch("sys.argv", ["main.py", "--arm-mode", "virtual"]), \
-                     patch.object(main, "load_xiao_line_functions") as robot_loader:
+                     patch.object(main, "load_arm_part_line_functions") as robot_loader:
                     main.main()
                     self.assertTrue(windows[0].closed)
                     robot_loader.assert_not_called()
@@ -295,7 +295,7 @@ class CameraTests(unittest.TestCase):
                 with patch.object(gui, "CameraStream", lambda backend: self.stream), \
                      patch.object(gui, "RuntimeGui", build), \
                      patch("sys.argv", ["main.py", "--warmup-frames", "0"]), \
-                     patch.object(main, "load_xiao_line_functions", return_value=(robot_module, actions)) as loader:
+                     patch.object(main, "load_arm_part_line_functions", return_value=(robot_module, actions)) as loader:
                     main.main()
                     self.assertEqual(errors, [])
                     loader.assert_called_once_with()

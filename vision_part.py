@@ -4,7 +4,7 @@ from main import main
 from vision_functions import (
     LineActionWorker,
     draw_tube,
-    load_xiao_line_functions,
+    load_arm_part_line_functions,
     select_tube_rois,
     write_json,
 )
@@ -13,7 +13,7 @@ from vision_functions import (
 __all__ = [
     "LineActionWorker",
     "draw_tube",
-    "load_xiao_line_functions",
+    "load_arm_part_line_functions",
     "main",
     "select_tube_rois",
     "write_json",

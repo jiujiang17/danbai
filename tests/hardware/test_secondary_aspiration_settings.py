@@ -14,13 +14,13 @@ import detection_settings as settings
 import gui
 
 
-SOURCE = Path(__file__).with_name("xiao.py").read_text(encoding="utf-8")
+SOURCE = (Path(__file__).resolve().parents[2] / "arm_part.py").read_text(encoding="utf-8")
 TREE = ast.parse(SOURCE)
 
 
 def load_right_line(name: str, namespace: dict) -> None:
     node = next(node for node in TREE.body if isinstance(node, ast.FunctionDef) and node.name == name)
-    exec(compile(ast.Module(body=[node], type_ignores=[]), "xiao.py", "exec"), namespace)
+    exec(compile(ast.Module(body=[node], type_ignores=[]), "arm_part.py", "exec"), namespace)
 
 
 class SecondaryAspirationSettingsTests(unittest.TestCase):

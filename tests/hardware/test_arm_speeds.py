@@ -1,4 +1,4 @@
-"""Exercise the four routines without importing xiao or connecting hardware."""
+"""Exercise the four routines without importing arm_part or connecting hardware."""
 
 import ast
 import os
@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 import arm_speed_settings as settings
 
 
-SOURCE = Path(__file__).with_name("xiao.py").read_text(encoding="utf-8")
+SOURCE = (Path(__file__).resolve().parents[2] / "arm_part.py").read_text(encoding="utf-8")
 TREE = ast.parse(SOURCE)
 ROUTINES = {
     "_run_left_line_1_5": (11, "left", 39),
@@ -22,7 +22,7 @@ ROUTINES = {
 def load_functions(names, namespace):
     nodes = [node for node in TREE.body
              if isinstance(node, ast.FunctionDef) and node.name in names]
-    exec(compile(ast.Module(body=nodes, type_ignores=[]), "xiao.py", "exec"), namespace)
+    exec(compile(ast.Module(body=nodes, type_ignores=[]), "arm_part.py", "exec"), namespace)
 
 
 class ArmSpeedTests(unittest.TestCase):

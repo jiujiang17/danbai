@@ -5,7 +5,7 @@ from pathlib import Path
 import unittest
 
 
-SOURCE = Path(__file__).with_name("gui.py").read_text(encoding="utf-8")
+SOURCE = (Path(__file__).resolve().parents[2] / "gui.py").read_text(encoding="utf-8")
 TREE = ast.parse(SOURCE)
 
 

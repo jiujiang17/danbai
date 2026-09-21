@@ -2,7 +2,7 @@
 
 Run this script, select one to ten effective tube ROIs, then press Esc.
 Press Enter after each dragged ROI to confirm it. The ROIs are sorted from
-left to right and mapped to xiao.line_1 through xiao.line_5. A tube that stays below the limit for the configured duration
+left to right and mapped to arm_part.line_1 through arm_part.line_5. A tube that stays below the limit for the configured duration
 is queued once.  Lines 1--10 belong to the right arm.  Each completed
 right-arm action schedules its paired left-arm line (line N -> line N + 10).
 Left-arm tasks have higher queue priority.  Because the camera is mounted on
@@ -763,27 +763,27 @@ def select_tube_rois(frame: np.ndarray, maximum_width: int, maximum_height: int)
     return rois
 
 
-# 功能：安全加载 xiao.py 中的 line_1 到 line_4，并延后机械臂断开操作。
-# 参数：无；xiao.py 必须位于工程目录，且 Robotic_Arm SDK 必须可导入。
-# 返回：(xiao 模块, 四个可调用 line 函数元组)；加载失败时抛出异常。
-def load_xiao_line_functions() -> tuple[object, tuple[Callable[[], None], ...]]:
+# 功能：安全加载 arm_part.py 中的 line_1 到 line_20，并延后机械臂断开操作。
+# 参数：无；arm_part.py 必须位于工程目录，且 Robotic_Arm SDK 必须可导入。
+# 返回：(arm_part 模块, 二十个可调用 line 函数元组)；加载失败时抛出异常。
+def load_arm_part_line_functions() -> tuple[object, tuple[Callable[[], None], ...]]:
     from Robotic_Arm.rm_robot_interface import RoboticArm
 
     original_delete = RoboticArm.rm_delete_robot_arm
 
     def defer_delete(_: object) -> None:
-        """Keep xiao.py's module-level cleanup from closing the live connection."""
+        """Keep arm_part.py's module-level cleanup from closing the live connection."""
 
     RoboticArm.rm_delete_robot_arm = defer_delete
     try:
-        xiao_module = importlib.import_module("xiao")
+        arm_part_module = importlib.import_module("arm_part")
     finally:
         RoboticArm.rm_delete_robot_arm = original_delete
 
-    actions = tuple(getattr(xiao_module, "line_%d" % index) for index in range(1, 21))
+    actions = tuple(getattr(arm_part_module, "line_%d" % index) for index in range(1, 21))
     if not all(callable(action) for action in actions):
-        raise RuntimeError("xiao.py 必须定义可调用的 line_1 至 line_20。")
-    return xiao_module, actions
+        raise RuntimeError("arm_part.py 必须定义可调用的 line_1 至 line_20。")
+    return arm_part_module, actions
 
 
 def load_virtual_line_functions() -> tuple[Callable[[], None], ...]:
