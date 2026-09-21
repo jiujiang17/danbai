@@ -237,8 +237,8 @@ class RunningTubeCard(QFrame):
 class LiquidTubeIndicator(QWidget):
     """Reference-styled tube shell with a continuously animated water surface."""
 
-    SURFACE_FRAME_COUNT = 4
-    SURFACE_FRAME_INTERVAL_MS = 50
+    SURFACE_FRAME_COUNT = 8
+    SURFACE_FRAME_INTERVAL_MS = 83
     _tube_shell: Optional[QPixmap] = None
     _water_sprite: Optional[QPixmap] = None
 

@@ -38,13 +38,16 @@ class ResponsiveTubeLayoutTests(unittest.TestCase):
         self.assertEqual(self.window._tube_mode_for_width(1099), "standard")
         self.assertEqual(self.window._tube_mode_for_width(1100), "wide")
 
-    def test_liquid_surface_sprite_runs_at_about_twenty_frames_per_second(self):
+    def test_liquid_surface_sprite_runs_at_about_twelve_frames_per_second(self):
         indicator = self.window.tube_level_indicators[1]
-        self.assertEqual(indicator.SURFACE_FRAME_COUNT, 4)
-        self.assertEqual(indicator._surface_timer.interval(), 50)
+        self.assertEqual(indicator.SURFACE_FRAME_COUNT, 8)
+        self.assertEqual(indicator._surface_timer.interval(), 83)
+        sprite = indicator._generated_water_sprite()
+        self.assertTrue(sprite.hasAlphaChannel())
+        self.assertEqual(sprite.width(), 543 * indicator.SURFACE_FRAME_COUNT)
 
         initial_frame = indicator._surface_frame
-        for _ in range(4):
+        for _ in range(indicator.SURFACE_FRAME_COUNT):
             indicator._advance_surface_frame()
         self.assertEqual(indicator._surface_frame, initial_frame)
 
