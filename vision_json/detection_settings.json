@@ -1,8 +1,11 @@
 {
-  "version": 1,
+  "version": 2,
   "liquid_level_limit": 0.3,
   "layer_switch_duration_seconds": 120.0,
   "low_level_duration_seconds": 5.0,
   "left_arm_queue_delay_seconds": 5.0,
+  "display_blind_fall_percent_per_second": 0.02,
+  "display_catch_down_percent_per_second": 0.5,
+  "display_wait_fall_percent_per_second": 0.005,
   "secondary_aspiration_ml": 3
 }

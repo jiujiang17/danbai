@@ -16,6 +16,7 @@ import argparse
 from collections import deque
 import importlib
 import json
+import math
 import queue
 import statistics
 import threading
@@ -218,6 +219,128 @@ class LiquidLevelDisplayCalibration:
         return self._clamp(
             (current_ratio - self.zero_ratio) / (self.full_ratio - self.zero_ratio)
         )
+
+
+class LiquidLevelDisplayTracker:
+    """Rate-limit display-only liquid levels while camera observations are absent.
+
+    The tracker never feeds values back into detection or task scheduling.  Its
+    three rates are ratios per second: for example ``0.0002`` means 0.02
+    percentage points per second.
+    """
+
+    def __init__(
+        self,
+        blind_fall_rate: float = 0.0002,
+        catch_down_rate: float = 0.005,
+        wait_fall_rate: float = 0.00005,
+        floor_margin: float = 0.001,
+        sync_tolerance: float = 0.002,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._clock = clock
+        self.display_ratio: Optional[float] = None
+        self._last_updated_at: Optional[float] = None
+        self.floor_margin = self._positive(floor_margin, "floor_margin", allow_zero=True)
+        self.sync_tolerance = self._positive(sync_tolerance, "sync_tolerance", allow_zero=True)
+        self.set_rates(blind_fall_rate, catch_down_rate, wait_fall_rate)
+
+    @staticmethod
+    def _positive(value: float, name: str, *, allow_zero: bool = False) -> float:
+        parsed = float(value)
+        if not math.isfinite(parsed) or parsed < 0.0 or (
+            parsed == 0.0 and not allow_zero
+        ):
+            qualifier = "non-negative" if allow_zero else "positive"
+            raise ValueError(f"{name} must be finite and {qualifier}")
+        return parsed
+
+    @staticmethod
+    def _clamp(ratio: float) -> float:
+        return max(0.0, min(float(ratio), 1.0))
+
+    def set_rates(
+        self,
+        blind_fall_rate: float,
+        catch_down_rate: float,
+        wait_fall_rate: float,
+    ) -> None:
+        """Update rates without resetting the current display position."""
+        blind = self._positive(blind_fall_rate, "blind_fall_rate")
+        catch = self._positive(catch_down_rate, "catch_down_rate")
+        wait = self._positive(wait_fall_rate, "wait_fall_rate")
+        if not wait < blind < catch:
+            raise ValueError("display rates must satisfy wait < blind < catch")
+        self.blind_fall_rate = blind
+        self.catch_down_rate = catch
+        self.wait_fall_rate = wait
+
+    def reset(self, display_ratio: Optional[float] = None) -> None:
+        self.display_ratio = (
+            None if display_ratio is None else self._clamp(display_ratio)
+        )
+        self._last_updated_at = None
+
+    def _elapsed(self) -> float:
+        now = self._clock()
+        if self._last_updated_at is None:
+            self._last_updated_at = now
+            return 0.0
+        elapsed = max(0.0, now - self._last_updated_at)
+        self._last_updated_at = now
+        return elapsed
+
+    def hold(self) -> Optional[float]:
+        """Keep the display fixed while consuming elapsed time."""
+        self._elapsed()
+        return self.display_ratio
+
+    def predict(self, floor_ratio: float) -> Optional[float]:
+        """Descend slowly without reaching the guarded target floor."""
+        elapsed = self._elapsed()
+        if self.display_ratio is None:
+            return None
+        guarded_floor = self._clamp(floor_ratio + self.floor_margin)
+        self.display_ratio = max(
+            guarded_floor,
+            self.display_ratio - self.blind_fall_rate * elapsed,
+        )
+        return self.display_ratio
+
+    def observe(
+        self,
+        measured_ratio: Optional[float],
+        *,
+        force_sync: bool = False,
+    ) -> Optional[float]:
+        """Reconcile the display with a reliable camera measurement.
+
+        A display above reality descends quickly.  A display below reality
+        continues descending at the very slow waiting rate until the real level
+        catches it.  ``force_sync`` is reserved for a confirmed refill increase.
+        """
+        elapsed = self._elapsed()
+        if measured_ratio is None:
+            return self.display_ratio
+        measured = self._clamp(measured_ratio)
+        if self.display_ratio is None or force_sync:
+            self.display_ratio = measured
+            return self.display_ratio
+
+        error = measured - self.display_ratio
+        if abs(error) <= self.sync_tolerance:
+            self.display_ratio = measured
+        elif error < 0.0:
+            self.display_ratio = max(
+                measured,
+                self.display_ratio - self.catch_down_rate * elapsed,
+            )
+        else:
+            self.display_ratio = max(
+                0.0,
+                self.display_ratio - self.wait_fall_rate * elapsed,
+            )
+        return self.display_ratio
 
 
 def liquid_level_is_safe(

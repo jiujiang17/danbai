@@ -14,6 +14,7 @@ import cv2
 from vision_functions import (
     IDLE,
     LiquidLevelDisplayCalibration,
+    LiquidLevelDisplayTracker,
     LiquidLevelStabilizer,
     LineActionWorker,
     clamp_roi,
@@ -352,6 +353,36 @@ def main() -> None:
         line_number: LiquidLevelDisplayCalibration() for line_number in saved_rois
     }
 
+    def make_display_tracker() -> LiquidLevelDisplayTracker:
+        if runtime_gui is None:
+            return LiquidLevelDisplayTracker()
+        return LiquidLevelDisplayTracker(
+            blind_fall_rate=(
+                runtime_gui.display_blind_fall_percent_per_second / 100.0
+            ),
+            catch_down_rate=(
+                runtime_gui.display_catch_down_percent_per_second / 100.0
+            ),
+            wait_fall_rate=(
+                runtime_gui.display_wait_fall_percent_per_second / 100.0
+            ),
+        )
+
+    display_trackers = {
+        line_number: make_display_tracker() for line_number in saved_rois
+    }
+
+    def refresh_display_tracker_rates() -> None:
+        """Apply live GUI rate changes without resetting displayed levels."""
+        if runtime_gui is None:
+            return
+        for tracker in display_trackers.values():
+            tracker.set_rates(
+                runtime_gui.display_blind_fall_percent_per_second / 100.0,
+                runtime_gui.display_catch_down_percent_per_second / 100.0,
+                runtime_gui.display_wait_fall_percent_per_second / 100.0,
+            )
+
     def consume_completed_right_actions() -> None:
         """Start full-height capture for every successfully completed right line."""
         while True:
@@ -387,7 +418,7 @@ def main() -> None:
             """Clear detection state so the next Start repositions the camera."""
             nonlocal active_layer_offset, line_numbers, rois, relative_rois
             nonlocal low_started, triggered_while_low, last_records
-            nonlocal level_stabilizers, display_calibrations
+            nonlocal level_stabilizers, display_calibrations, display_trackers
             nonlocal camera_layer_positioned, layer_entered_at, last_layer_task_at
             nonlocal layer_switch_pending, next_task_cursors
             worker.clear_queued_tasks()
@@ -411,6 +442,9 @@ def main() -> None:
             }
             display_calibrations = {
                 line_number: LiquidLevelDisplayCalibration() for line_number in saved_rois
+            }
+            display_trackers = {
+                line_number: make_display_tracker() for line_number in saved_rois
             }
             camera_layer_positioned = False
             layer_entered_at = time.monotonic()
@@ -441,6 +475,7 @@ def main() -> None:
         while frame is not None:
             now = time.monotonic()
             consume_completed_right_actions()
+            refresh_display_tracker_rates()
             liquid_level_limit = runtime_gui.liquid_level_limit if runtime_gui is not None else args.limit
             automatic_layer_control = (
                 runtime_gui is not None
@@ -580,6 +615,8 @@ def main() -> None:
 
             current_records: list[dict[str, object]] = []
             task_candidates: list[int] = []
+            measured_display_ratios: dict[int, Optional[float]] = {}
+            force_display_sync_lines: set[int] = set()
             for line_number, roi in zip(line_numbers, rois):
                 tube_index = line_number - 1
                 action_state, action_error = worker.state(tube_index)
@@ -686,9 +723,19 @@ def main() -> None:
                         "stabilization_reason": stabilization_reason,
                     }
                 )
-                display_fill_ratio = display_calibrations[line_number].update(
+                calibration = display_calibrations[line_number]
+                awaiting_full_before_update = calibration.awaiting_full
+                display_fill_ratio = calibration.update(
                     fill_ratio, accepted=result_accepted
                 )
+                measured_display_ratios[line_number] = display_fill_ratio
+                if (
+                    awaiting_full_before_update
+                    and not calibration.awaiting_full
+                    and calibration.full_ratio is not None
+                    and display_fill_ratio == 1.0
+                ):
+                    force_display_sync_lines.add(line_number)
                 record.update(
                     {
                         "display_fill_ratio": display_fill_ratio,
@@ -752,9 +799,12 @@ def main() -> None:
                         trigger_fill_ratio = None
                     calibration = display_calibrations[candidate_line]
                     calibration.mark_trigger(trigger_fill_ratio)
+                    measured_display_ratios[candidate_line] = calibration.update(
+                        trigger_fill_ratio
+                    )
                     candidate_record.update(
                         {
-                            "display_fill_ratio": calibration.update(trigger_fill_ratio),
+                            "display_fill_ratio": measured_display_ratios[candidate_line],
                             "display_zero_ratio": calibration.zero_ratio,
                             "display_full_ratio": calibration.full_ratio,
                             "display_full_capture_pending": calibration.awaiting_full,
@@ -776,6 +826,42 @@ def main() -> None:
                         ),
                         flush=True,
                     )
+
+            records_by_line = dict(zip(line_numbers, current_records))
+            tracked_display_ratios: dict[int, Optional[float]] = {}
+            prediction_enabled = runtime_gui is None or (
+                runtime_gui.scheduling_started
+                and not runtime_gui.scheduling_paused
+            )
+            for tracked_line, tracker in display_trackers.items():
+                record = records_by_line.get(tracked_line)
+                if tracked_line in measured_display_ratios:
+                    display_ratio = tracker.observe(
+                        measured_display_ratios[tracked_line],
+                        force_sync=tracked_line in force_display_sync_lines,
+                    )
+                elif prediction_enabled and (
+                    tracked_line not in records_by_line or camera_paused
+                ):
+                    calibration = display_calibrations[tracked_line]
+                    # Before the first refill the UI still shows the raw ratio,
+                    # so the configured raw threshold is its display floor.
+                    # Once a refill calibration exists, display 0% is the
+                    # per-cycle target and becomes the guarded floor.
+                    display_floor = (
+                        0.0
+                        if calibration.zero_ratio is not None
+                        else liquid_level_limit
+                    )
+                    display_ratio = tracker.predict(display_floor)
+                else:
+                    # The camera is present but recognition is intentionally
+                    # held for an active right-arm task or missing panel.  Do
+                    # not invent a descent for that different condition.
+                    display_ratio = tracker.hold()
+                tracked_display_ratios[tracked_line] = display_ratio
+                if record is not None:
+                    record["display_fill_ratio"] = display_ratio
 
             summary = {
                 "source": args.source,
@@ -803,8 +889,7 @@ def main() -> None:
                 )
                 task = "New tasks paused" if runtime_gui.scheduling_paused else states
                 tube_task_info = {}
-                records_by_line = dict(zip(line_numbers, current_records))
-                for line_number in line_numbers:
+                for line_number in sorted(saved_rois):
                     # Each displayed tube is processed as a pair: line_11~20
                     # moves its tube with the left arm, then line_1~10 adds
                     # reagent with the right arm.  Keep the same card animated
@@ -815,7 +900,13 @@ def main() -> None:
                     next_reagent = current_reagent or worker.next_task_detail(line_number - 1)
                     record = records_by_line.get(line_number, {})
                     fill_ratio = record.get("fill_ratio")
-                    display_fill_ratio = record.get("display_fill_ratio", fill_ratio)
+                    display_fill_ratio = tracked_display_ratios.get(line_number)
+                    if display_fill_ratio is None:
+                        display_fill_ratio = record.get("display_fill_ratio", fill_ratio)
+                    if not isinstance(display_fill_ratio, (int, float)) and not record:
+                        # An unobserved tube without any display history keeps
+                        # its existing waiting text instead of being overwritten.
+                        continue
                     if isinstance(display_fill_ratio, (int, float)):
                         liquid_level = "%.1f%%" % (display_fill_ratio * 100)
                     elif record.get("action_state") == "WAITING FOR BACKLIGHT PANEL":
@@ -880,6 +971,10 @@ def main() -> None:
                         }
                         display_calibrations = {
                             line_number: LiquidLevelDisplayCalibration()
+                            for line_number in saved_rois
+                        }
+                        display_trackers = {
+                            line_number: make_display_tracker()
                             for line_number in saved_rois
                         }
             else:

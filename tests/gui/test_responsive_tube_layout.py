@@ -1,5 +1,6 @@
 """Checks responsive sizing and reflow of the ten runtime tube cards."""
 
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -36,6 +37,61 @@ class ResponsiveTubeLayoutTests(unittest.TestCase):
         self.assertEqual(self.window._tube_mode_for_width(800), "standard")
         self.assertEqual(self.window._tube_mode_for_width(1099), "standard")
         self.assertEqual(self.window._tube_mode_for_width(1100), "wide")
+
+    def test_liquid_surface_sprite_runs_at_about_twenty_frames_per_second(self):
+        indicator = self.window.tube_level_indicators[1]
+        self.assertEqual(indicator.SURFACE_FRAME_COUNT, 4)
+        self.assertEqual(indicator._surface_timer.interval(), 50)
+
+        initial_frame = indicator._surface_frame
+        for _ in range(4):
+            indicator._advance_surface_frame()
+        self.assertEqual(indicator._surface_frame, initial_frame)
+
+    def test_small_predicted_level_steps_are_rendered_without_dead_band(self):
+        indicator = self.window.tube_level_indicators[1]
+        indicator._display_ratio = 0.50
+        indicator._target_ratio = 0.50
+
+        indicator.set_fill_ratio(0.4998)
+
+        self.assertAlmostEqual(indicator._display_ratio, 0.4998)
+
+    def test_display_prediction_rates_are_validated_saved_and_restored(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "detection_settings.json"
+            path.write_text('{"future_setting": 7}', encoding="utf-8")
+            with patch.object(gui, "DETECTION_SETTINGS_PATH", path):
+                self.window.display_blind_fall_rate_input.setText("0.03")
+                self.window.display_catch_down_rate_input.setText("0.8")
+                self.window.display_wait_fall_rate_input.setText("0.004")
+                self.window._apply_display_prediction_rates()
+
+                payload = json.loads(path.read_text(encoding="utf-8"))
+                self.assertEqual(payload["future_setting"], 7)
+                self.assertEqual(
+                    payload["display_blind_fall_percent_per_second"], 0.03
+                )
+                self.assertEqual(
+                    payload["display_catch_down_percent_per_second"], 0.8
+                )
+                self.assertEqual(
+                    payload["display_wait_fall_percent_per_second"], 0.004
+                )
+
+                self.window.display_blind_fall_percent_per_second = 0.02
+                self.window.display_catch_down_percent_per_second = 0.5
+                self.window.display_wait_fall_percent_per_second = 0.005
+                self.window._load_detection_settings()
+                self.assertEqual(
+                    self.window.display_blind_fall_percent_per_second, 0.03
+                )
+                self.assertEqual(
+                    self.window.display_catch_down_percent_per_second, 0.8
+                )
+                self.assertEqual(
+                    self.window.display_wait_fall_percent_per_second, 0.004
+                )
 
     def test_compact_mode_uses_three_columns_and_smaller_content(self):
         self.window._apply_tube_layout_mode("compact")

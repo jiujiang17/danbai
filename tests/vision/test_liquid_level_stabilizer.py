@@ -4,6 +4,7 @@ import unittest
 
 from vision_functions import (
     LiquidLevelDisplayCalibration,
+    LiquidLevelDisplayTracker,
     LiquidLevelStabilizer,
     liquid_level_is_safe,
 )
@@ -117,6 +118,57 @@ class LiquidLevelDisplayCalibrationTests(unittest.TestCase):
         calibration.mark_addition_complete()
         self.assertEqual(calibration.update(0.85, accepted=True), 1.0)
         self.assertAlmostEqual(calibration.full_ratio, 0.85)
+
+
+class LiquidLevelDisplayTrackerTests(unittest.TestCase):
+    def make_tracker(self):
+        now = [0.0]
+        tracker = LiquidLevelDisplayTracker(
+            blind_fall_rate=0.01,
+            catch_down_rate=0.10,
+            wait_fall_rate=0.002,
+            floor_margin=0.01,
+            sync_tolerance=0.005,
+            clock=lambda: now[0],
+        )
+        return tracker, now
+
+    def test_blind_prediction_descends_slowly_and_stays_above_floor(self):
+        tracker, now = self.make_tracker()
+        self.assertEqual(tracker.observe(0.60), 0.60)
+
+        now[0] = 5.0
+        self.assertAlmostEqual(tracker.predict(0.30), 0.55)
+        now[0] = 100.0
+        self.assertAlmostEqual(tracker.predict(0.30), 0.31)
+
+    def test_display_above_measurement_catches_down_without_overshoot(self):
+        tracker, now = self.make_tracker()
+        tracker.observe(0.70)
+        now[0] = 2.0
+        self.assertAlmostEqual(tracker.observe(0.20), 0.50)
+        now[0] = 10.0
+        self.assertAlmostEqual(tracker.observe(0.20), 0.20)
+
+    def test_display_below_measurement_keeps_a_very_slow_descent(self):
+        tracker, now = self.make_tracker()
+        tracker.observe(0.30)
+        now[0] = 10.0
+        self.assertAlmostEqual(tracker.observe(0.60), 0.28)
+
+    def test_confirmed_refill_can_force_an_upward_sync(self):
+        tracker, now = self.make_tracker()
+        tracker.observe(0.20)
+        now[0] = 1.0
+        self.assertEqual(tracker.observe(1.0, force_sync=True), 1.0)
+
+    def test_hold_does_not_accumulate_time_for_the_next_transition(self):
+        tracker, now = self.make_tracker()
+        tracker.observe(0.50)
+        now[0] = 30.0
+        self.assertEqual(tracker.hold(), 0.50)
+        now[0] = 31.0
+        self.assertAlmostEqual(tracker.predict(0.10), 0.49)
 
 
 if __name__ == "__main__":

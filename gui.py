@@ -19,6 +19,11 @@ from camera_backend import is_auto_exposure, uses_v4l2
 from arm_speed_settings import ARM_SPEED_DEFAULTS, read_arm_speeds, save_arm_speeds
 from detection_settings import (
     DETECTION_SETTINGS_PATH,
+    DISPLAY_BLIND_FALL_DEFAULT_PERCENT_PER_SECOND,
+    DISPLAY_CATCH_DOWN_DEFAULT_PERCENT_PER_SECOND,
+    DISPLAY_RATE_MAX_PERCENT_PER_SECOND,
+    DISPLAY_RATE_MIN_PERCENT_PER_SECOND,
+    DISPLAY_WAIT_FALL_DEFAULT_PERCENT_PER_SECOND,
     SECONDARY_ASPIRATION_DEFAULT_ML,
     SECONDARY_ASPIRATION_MAX_ML,
 )
@@ -232,6 +237,8 @@ class RunningTubeCard(QFrame):
 class LiquidTubeIndicator(QWidget):
     """Reference-styled tube shell with a continuously animated water surface."""
 
+    SURFACE_FRAME_COUNT = 4
+    SURFACE_FRAME_INTERVAL_MS = 50
     _tube_shell: Optional[QPixmap] = None
     _water_sprite: Optional[QPixmap] = None
 
@@ -245,7 +252,7 @@ class LiquidTubeIndicator(QWidget):
         self._animation.valueChanged.connect(self._set_animated_ratio)
         self._surface_frame = 0
         self._surface_timer = QTimer(self)
-        self._surface_timer.setInterval(170)
+        self._surface_timer.setInterval(self.SURFACE_FRAME_INTERVAL_MS)
         self._surface_timer.timeout.connect(self._advance_surface_frame)
         self._surface_timer.start()
 
@@ -261,10 +268,18 @@ class LiquidTubeIndicator(QWidget):
             self.update()
             return
         target = max(0.0, min(1.0, float(ratio)))
-        if self._target_ratio is not None and abs(target - self._target_ratio) < 0.002:
+        if self._target_ratio is not None and abs(target - self._target_ratio) < 0.000001:
             return
         self._target_ratio = target
         self._animation.stop()
+        # Rate-limited prediction arrives as very small, frequent steps.  Apply
+        # those directly so the old 0.2% dead band cannot turn a slow descent
+        # into occasional visible jumps.  Large changes, such as a confirmed
+        # refill to 100%, retain the existing 320 ms transition.
+        if abs(target - self._display_ratio) < 0.01:
+            self._display_ratio = target
+            self.update()
+            return
         self._animation.setStartValue(self._display_ratio)
         self._animation.setEndValue(target)
         self._animation.start()
@@ -274,7 +289,7 @@ class LiquidTubeIndicator(QWidget):
         self.update()
 
     def _advance_surface_frame(self) -> None:
-        self._surface_frame = (self._surface_frame + 1) % 4
+        self._surface_frame = (self._surface_frame + 1) % self.SURFACE_FRAME_COUNT
         self.update()
 
     @classmethod
@@ -324,7 +339,7 @@ class LiquidTubeIndicator(QWidget):
             painter.save()
             painter.setClipPath(inner_path)
             if not water.isNull():
-                frame_width = water.width() // 4
+                frame_width = water.width() // self.SURFACE_FRAME_COUNT
                 source = QRect(
                     frame_width * self._surface_frame,
                     int(water.height() * 0.37),
@@ -768,6 +783,15 @@ class RuntimeGui(QMainWindow):
         self.low_level_duration_seconds = 1.0
         self.left_arm_queue_delay_seconds = 0.0
         self.liquid_level_limit = 0.30
+        self.display_blind_fall_percent_per_second = (
+            DISPLAY_BLIND_FALL_DEFAULT_PERCENT_PER_SECOND
+        )
+        self.display_catch_down_percent_per_second = (
+            DISPLAY_CATCH_DOWN_DEFAULT_PERCENT_PER_SECOND
+        )
+        self.display_wait_fall_percent_per_second = (
+            DISPLAY_WAIT_FALL_DEFAULT_PERCENT_PER_SECOND
+        )
         self.secondary_aspiration_ml = SECONDARY_ASPIRATION_DEFAULT_ML
         self._load_detection_settings()
         self._robot_pause_handler = None
@@ -1254,6 +1278,18 @@ class RuntimeGui(QMainWindow):
             layer_seconds = float(payload.get("layer_switch_duration_seconds", self.layer_switch_duration_seconds))
             low_seconds = float(payload.get("low_level_duration_seconds", self.low_level_duration_seconds))
             left_arm_delay = float(payload.get("left_arm_queue_delay_seconds", self.left_arm_queue_delay_seconds))
+            blind_fall_rate = float(payload.get(
+                "display_blind_fall_percent_per_second",
+                self.display_blind_fall_percent_per_second,
+            ))
+            catch_down_rate = float(payload.get(
+                "display_catch_down_percent_per_second",
+                self.display_catch_down_percent_per_second,
+            ))
+            wait_fall_rate = float(payload.get(
+                "display_wait_fall_percent_per_second",
+                self.display_wait_fall_percent_per_second,
+            ))
             secondary_aspiration_ml = payload.get("secondary_aspiration_ml", self.secondary_aspiration_ml)
             if 0.01 <= limit <= 0.99:
                 self.liquid_level_limit = limit
@@ -1263,6 +1299,16 @@ class RuntimeGui(QMainWindow):
                 self.low_level_duration_seconds = low_seconds
             if 0.0 <= left_arm_delay <= 3600.0:
                 self.left_arm_queue_delay_seconds = left_arm_delay
+            if (
+                DISPLAY_RATE_MIN_PERCENT_PER_SECOND
+                <= wait_fall_rate
+                < blind_fall_rate
+                < catch_down_rate
+                <= DISPLAY_RATE_MAX_PERCENT_PER_SECOND
+            ):
+                self.display_blind_fall_percent_per_second = blind_fall_rate
+                self.display_catch_down_percent_per_second = catch_down_rate
+                self.display_wait_fall_percent_per_second = wait_fall_rate
             if (
                 type(secondary_aspiration_ml) is int
                 and 1 <= secondary_aspiration_ml <= SECONDARY_ASPIRATION_MAX_ML
@@ -1274,19 +1320,31 @@ class RuntimeGui(QMainWindow):
             return
 
     def _save_detection_settings(self) -> None:
-        payload = {
-            "version": 1,
+        try:
+            existing = json.loads(DETECTION_SETTINGS_PATH.read_text(encoding="utf-8"))
+            payload = existing if isinstance(existing, dict) else {}
+        except (OSError, TypeError, ValueError):
+            payload = {}
+        payload.update({
+            "version": 2,
             "liquid_level_limit": self.liquid_level_limit,
             "layer_switch_duration_seconds": self.layer_switch_duration_seconds,
             "low_level_duration_seconds": self.low_level_duration_seconds,
             "left_arm_queue_delay_seconds": self.left_arm_queue_delay_seconds,
+            "display_blind_fall_percent_per_second": self.display_blind_fall_percent_per_second,
+            "display_catch_down_percent_per_second": self.display_catch_down_percent_per_second,
+            "display_wait_fall_percent_per_second": self.display_wait_fall_percent_per_second,
             "secondary_aspiration_ml": self.secondary_aspiration_ml,
-        }
+        })
         try:
             DETECTION_SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
-            DETECTION_SETTINGS_PATH.write_text(
+            temporary_path = DETECTION_SETTINGS_PATH.with_name(
+                DETECTION_SETTINGS_PATH.name + ".tmp"
+            )
+            temporary_path.write_text(
                 json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
             )
+            temporary_path.replace(DETECTION_SETTINGS_PATH)
         except OSError as error:
             QMessageBox.warning(self, "保存失败", f"无法保存检测设置：\n{error}")
 
@@ -1811,6 +1869,54 @@ class RuntimeGui(QMainWindow):
         left_arm_delay_row.addStretch()
         settings_layout.addLayout(left_arm_delay_row)
 
+        prediction_title = QLabel("无摄像头观测时的液面显示速度（百分点/秒）")
+        prediction_title.setStyleSheet("font-weight: 700;")
+        settings_layout.addWidget(prediction_title)
+
+        def add_prediction_rate_row(
+            label_text: str,
+            value: float,
+            tooltip: str,
+        ) -> QLineEdit:
+            row = QHBoxLayout()
+            row.addWidget(QLabel(label_text))
+            value_input = QLineEdit(f"{value:g}")
+            value_input.setValidator(QDoubleValidator(
+                DISPLAY_RATE_MIN_PERCENT_PER_SECOND,
+                DISPLAY_RATE_MAX_PERCENT_PER_SECOND,
+                3,
+                self,
+            ))
+            value_input.setFixedWidth(92)
+            value_input.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            value_input.setToolTip(tooltip)
+            value_input.returnPressed.connect(self._apply_display_prediction_rates)
+            row.addWidget(value_input)
+            row.addWidget(QLabel("%/秒"))
+            apply_button = QPushButton("确定")
+            apply_button.clicked.connect(self._apply_display_prediction_rates)
+            row.addWidget(apply_button)
+            row.addWidget(QLabel(tooltip))
+            row.addStretch()
+            settings_layout.addLayout(row)
+            return value_input
+
+        self.display_blind_fall_rate_input = add_prediction_rate_row(
+            "无观测缓降速度",
+            self.display_blind_fall_percent_per_second,
+            "相机离开该层后，显示液面缓慢下降且不越过目标液面",
+        )
+        self.display_catch_down_rate_input = add_prediction_rate_row(
+            "高于真实液面追赶速度",
+            self.display_catch_down_percent_per_second,
+            "摄像头回来后，显示值高于真实值时向下追赶",
+        )
+        self.display_wait_fall_rate_input = add_prediction_rate_row(
+            "低于真实液面等待速度",
+            self.display_wait_fall_percent_per_second,
+            "显示值低于真实值时极慢下降，等待真实液面追上",
+        )
+
         aspiration_row = QHBoxLayout()
         aspiration_row.addWidget(QLabel("右臂目标加液量"))
         self.secondary_aspiration_selector = QComboBox()
@@ -1864,8 +1970,16 @@ class RuntimeGui(QMainWindow):
         speed_layout.addWidget(self.arm_speed_status, 2, 1, 1, 3)
         settings_layout.addWidget(speed_group)
         settings_layout.addStretch()
-        layout.addWidget(settings_card)
-        layout.addStretch()
+
+        settings_scroll = QScrollArea()
+        settings_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        settings_scroll.setWidgetResizable(True)
+        settings_scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        settings_card.setMinimumHeight(settings_card.sizeHint().height())
+        settings_scroll.setWidget(settings_card)
+        layout.addWidget(settings_scroll, 1)
         return page
 
     def _save_arm_speeds(self) -> None:
@@ -3844,6 +3958,29 @@ class RuntimeGui(QMainWindow):
         self.left_arm_queue_delay_seconds = seconds
         self._save_detection_settings()
         self._show_toast(f"左臂入队等待已设为 {seconds:g} 秒")
+
+    def _apply_display_prediction_rates(self) -> None:
+        """Validate and persist the three display-only descent speeds."""
+        try:
+            blind = float(self.display_blind_fall_rate_input.text())
+            catch = float(self.display_catch_down_rate_input.text())
+            wait = float(self.display_wait_fall_rate_input.text())
+        except ValueError:
+            blind = catch = wait = 0.0
+        if not (
+            DISPLAY_RATE_MIN_PERCENT_PER_SECOND
+            <= wait
+            < blind
+            < catch
+            <= DISPLAY_RATE_MAX_PERCENT_PER_SECOND
+        ):
+            self._show_toast("显示速度需满足：等待速度 < 缓降速度 < 追赶速度（0.001～10）")
+            return
+        self.display_blind_fall_percent_per_second = blind
+        self.display_catch_down_percent_per_second = catch
+        self.display_wait_fall_percent_per_second = wait
+        self._save_detection_settings()
+        self._show_toast("液面显示预测速度已保存")
 
     def _apply_secondary_aspiration_ml(self, index: int) -> None:
         """Persist the number of 1 ml aspiration commands for the next right-arm line."""
