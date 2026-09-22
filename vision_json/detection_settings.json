@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "liquid_level_limit": 0.3,
+  "liquid_level_limit": 0.25,
   "layer_switch_duration_seconds": 120.0,
   "low_level_duration_seconds": 5.0,
   "left_arm_queue_delay_seconds": 5.0,

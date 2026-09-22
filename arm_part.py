@@ -347,7 +347,7 @@ def board_to_real_tubepan(i: int, j: int,location: str,numble:int=1) -> list[flo
         if location == "top":
             return [x, y, origin_z_3, rx_3, ry_3, rz_3]
         elif location == "bottom":
-            return [x, y, origin_z_3 - z_step-0.0205, rx_3, ry_3, rz_3]
+            return [x, y, origin_z_3 - z_step-0.019, rx_3, ry_3, rz_3]
         else:
             raise ValueError("location must be 'top' or 'bottom'")
     if numble==4:
@@ -356,7 +356,7 @@ def board_to_real_tubepan(i: int, j: int,location: str,numble:int=1) -> list[flo
         if location == "top":
             return [x, y, origin_z_4, rx_4, ry_4, rz_4]
         elif location == "bottom":
-            return [x, y, origin_z_4 - z_step-0.0205, rx_4, ry_4, rz_4]
+            return [x, y, origin_z_4 - z_step-0.018, rx_4, ry_4, rz_4]
         else:
             raise ValueError("location must be 'top' or 'bottom'")
 def board_to_real_bottle(i: int, j: int, location: str) -> list[float]:
